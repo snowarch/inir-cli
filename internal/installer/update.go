@@ -23,28 +23,62 @@ import (
 	"github.com/snowarch/inir-cli/internal/ui"
 )
 
+type install struct {
+	dir, repo, version, commit string
+}
+
+func installed(env *doctor.Env, dir string) install {
+	in := install{dir: dir, repo: env.Checkout(dir)}
+	if in.repo != "" {
+		in.dir = in.repo
+	}
+	in.version, in.commit = Version(in.dir), in.head()
+	if in.repo == "" {
+		return in
+	}
+	if v := env.Version(); v.InstallMode() == "repo-copy" {
+		if version := v.Field("version"); version != "" {
+			in.version = version
+		}
+		if commit := v.Field("commit"); commit != "" {
+			in.commit = git(in.dir, "rev-parse", "--verify", "--quiet", commit+"^{commit}")
+		}
+	}
+	return in
+}
+
+func (in install) head() string {
+	if in.repo == "" {
+		return ""
+	}
+	return git(in.repo, "rev-parse", "HEAD")
+}
+
 // Update is `inir update` for a person at a terminal: what is coming, one
 // question, setup's seven steps live, how it went and what is new.
 func Update(args []string) int {
 	t := ui.Current()
-	setupDir := SetupDir(doctor.NewEnv())
+	env := doctor.NewEnv()
+	setupDir := SetupDir(env)
 	if setupDir == "" {
 		ui.Log("inir update").Error("no iNiR checkout found; from the folder you cloned iNiR into run: ./setup update", "looked", "INIR_SETUP_DIR, here, the installed one")
 		return 1
 	}
+	was := installed(env, setupDir)
 	simulate := slices.Contains(args, "--simulate") || slices.Contains(args, "--dry-run")
 	local := slices.Contains(args, "--local")
-	before := Version(setupDir)
-	branch := git(setupDir, "rev-parse", "--abbrev-ref", "HEAD")
-	ui.Header(os.Stdout, t, "inir update", strings.TrimSpace("iNiR "+before+" · "+branch))
+	doing := "iNiR " + was.version
+	if was.repo != "" {
+		doing += " · " + channelName(git(was.repo, "rev-parse", "--abbrev-ref", "HEAD"))
+	}
+	ui.Header(os.Stdout, t, "inir update", doing)
 	lipgloss.Println()
 	faint := lipgloss.NewStyle().Foreground(t.Faint)
 	muted := lipgloss.NewStyle().Foreground(t.Muted)
-	oldHead := git(setupDir, "rev-parse", "HEAD")
 
-	if !simulate && !local {
+	if !simulate && !local && was.repo != "" {
 		fmt.Print("    " + faint.Render("Checking for updates…"))
-		commits, upstream := Pending(setupDir)
+		commits, upstream := Pending(was.repo)
 		fmt.Print("\r\033[K")
 		switch {
 		case upstream == "":
@@ -66,7 +100,7 @@ func Update(args []string) int {
 			ok := true
 			err := huh.NewForm(huh.NewGroup(huh.NewConfirm().
 				Title("Pull and apply them?").
-				Description("A snapshot is taken first: ./setup rollback undoes it.").
+				Description("A snapshot is taken first: inir rollback undoes it.").
 				Affirmative("Update").Negative("Not now").Value(&ok),
 			)).WithTheme(ui.FormTheme(t)).WithKeyMap(ui.FormKeys()).WithWidth(min(ui.Width()-4, 88)).
 				WithAccessible(os.Getenv("ACCESSIBLE") != "").Run()
@@ -80,7 +114,10 @@ func Update(args []string) int {
 			}
 		}
 	}
+	return apply(t, was, args, simulate, "inir update")
+}
 
+func apply(t ui.Theme, was install, args []string, simulate bool, again string) int {
 	var p *tea.Program
 	var run *Run
 	model := NewProgress(t, "update", UpdateStages(), func() { run.Stop() })
@@ -89,7 +126,7 @@ func Update(args []string) int {
 	// Most updates never need root; when one does and there is no sudo ticket,
 	// it fails and says so in the summary instead of waiting on a hidden prompt.
 	detach := exec.Command("sudo", "-n", "true").Run() != nil
-	run, err := Start(setupDir, "update", args, nil, detach, func(m any) { p.Send(m) })
+	run, err := Start(was.dir, "update", args, nil, detach, func(m any) { p.Send(m) })
 	if err != nil {
 		ui.Log("inir update").Error(err)
 		return 1
@@ -100,16 +137,17 @@ func Update(args []string) int {
 		return 1
 	}
 
-	after, newHead := Version(setupDir), git(setupDir, "rev-parse", "HEAD")
+	after, head := Version(was.dir), was.head()
+	forward := was.commit != "" && gitOK(was.repo, "merge-base", "--is-ancestor", was.commit, head)
 	s := newSummary(t, model)
 	switch {
 	case model.Stopped:
 		s.b.WriteString(s.bold.Render("Update stopped.") + "\n")
-		s.b.WriteString(s.muted.Render("Undo what already ran with ./setup rollback, or run inir update again.") + "\n")
+		s.b.WriteString(s.muted.Render("Undo what already ran with inir rollback, or run "+again+" again.") + "\n")
 	case (s.failed != nil || model.Err != nil) && wentBack(run.Log):
 		// setup already put the old version back (rc 24); a rollback hint would undo nothing
 		s.b.WriteString(s.bold.Render("The new version did not load, so iNiR went back to the one you had.") + "\n")
-		s.b.WriteString(s.muted.Render("inir update tries it again; inir logs shows what failed.") + "\n")
+		s.b.WriteString(s.muted.Render(again+" tries it again; inir logs shows what failed.") + "\n")
 	case s.failed != nil || model.Err != nil:
 		where := ""
 		if s.failed != nil {
@@ -119,30 +157,30 @@ func Update(args []string) int {
 		for _, l := range lastLines(run.Log, 6) {
 			s.b.WriteString(s.faint.Render("│ "+l) + "\n")
 		}
-		s.b.WriteString(s.muted.Render("./setup rollback goes back to how it was before.") + "\n")
+		s.b.WriteString(s.muted.Render("inir rollback goes back to how it was before.") + "\n")
 	case simulate:
 		s.warnings = slices.DeleteFunc(s.warnings, func(w string) bool { return strings.HasPrefix(w, "Simulation mode") })
 		s.b.WriteString(s.bold.Render("Simulated update done.") + " " + s.muted.Render("Took "+Duration(model.Elapsed)+". Nothing changed.") + "\n")
-	case newHead == oldHead:
+	case head == was.commit:
 		s.b.WriteString(s.bold.Render("iNiR "+after+" is up to date.") + " " + s.muted.Render("Took "+Duration(model.Elapsed)+".") + "\n")
 	default:
 		what := "iNiR " + after
-		if after != before {
-			what = "iNiR " + before + " → " + after
+		if after != was.version {
+			what = "iNiR " + was.version + " → " + after
 		}
 		s.b.WriteString(s.bold.Render(what+" is in place.") + " " + s.muted.Render("Took "+Duration(model.Elapsed)+".") + "\n")
-		s.b.WriteString(s.muted.Render("Something off? ./setup rollback goes back.") + "\n")
+		s.b.WriteString(s.muted.Render("Something off? inir rollback goes back.") + "\n")
 	}
 	// What is new goes above the card, so the verdict is the last thing on screen.
 	if s.failed == nil && model.Err == nil && !model.Stopped {
-		changelog, _ := os.ReadFile(filepath.Join(setupDir, "CHANGELOG.md"))
+		changelog, _ := os.ReadFile(filepath.Join(was.dir, "CHANGELOG.md"))
 		var notes string
 		switch {
 		case simulate: // shows what the newest release would say
 			notes = NewSections(string(changelog), previousRelease(string(changelog)))
-		case newHead != oldHead:
-			notes = WhatsNew(string(changelog), before, after,
-				lines(git(setupDir, "log", "--no-merges", "--format=%s", oldHead+".."+newHead)))
+		case head != was.commit && forward:
+			notes = WhatsNew(string(changelog), was.version, after,
+				lines(git(was.repo, "log", "--no-merges", "--format=%s", was.commit+".."+head)))
 		}
 		if notes != "" {
 			fmt.Print("\n" + RenderNotes(t, notes, min(ui.Width(), 100)))
@@ -183,6 +221,10 @@ func git(dir string, args ...string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func gitOK(dir string, args ...string) bool {
+	return exec.Command("git", append([]string{"-C", dir}, args...)...).Run() == nil
 }
 
 func lines(s string) []string {

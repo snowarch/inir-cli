@@ -135,13 +135,20 @@ func (e *Env) setupDir() string {
 
 // bootstrapRepoRoot is setup's resolve_bootstrap_repo_root.
 func (e *Env) bootstrapRepoRoot(scriptDir string) string {
-	if isCheckout(scriptDir) {
-		return scriptDir
+	if repo := e.Checkout(scriptDir); repo != "" {
+		return repo
+	}
+	return scriptDir
+}
+
+func (e *Env) Checkout(dir string) string {
+	if isCheckout(dir) {
+		return dir
 	}
 	if repo := e.storedRepo(); isCheckout(repo) {
 		return repo
 	}
-	return scriptDir
+	return ""
 }
 
 // Version reads the installed version record the way versioning.sh does

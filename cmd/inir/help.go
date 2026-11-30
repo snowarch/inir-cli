@@ -24,7 +24,7 @@ var helpGroups = []struct {
 	ID, Title string
 	Names     []string
 }{
-	{"start", "Start here", []string{"run", "settings", "welcome", "doctor", "update", "logs", "status"}},
+	{"start", "Start here", []string{"find", "settings", "update", "channel", "doctor", "welcome", "logs", "status", "run"}},
 	{"shell", "The shell", []string{"start", "stop", "restart", "kill", "open", "repair", "settings-window", "waffle-settings-window"}},
 	{"yours", "Make it yours", []string{"theme", "look", "hub", "bind", "config", "completions", "hook"}},
 	{"apps", "Open things", []string{"terminal", "browser", "colorpicker", "close-window"}},
@@ -43,10 +43,14 @@ var favoriteActions = []string{"overview", "clipboard", "wallpaperSelector", "re
 var familyTitles = map[string]string{"shared": "Every family", "ii": "Material", "waffle": "Waffle", "iris": "iRiS"}
 
 const rootLong = `Your Niri shell, from the terminal.
+Run inir alone and type what you want to do: it finds the command and runs it.
 Every shell action works too: inir <target> <function>. inir help actions lists them all.`
 
 const rootExample = `# first time here? check that everything is in place
 inir doctor
+# test what comes next, or go back to the released version
+inir channel prerelease
+inir channel stable
 # open settings, or any shell action by its name
 inir settings
 inir overview toggle

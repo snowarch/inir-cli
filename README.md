@@ -4,6 +4,11 @@ The `inir` command for the [iNiR](https://github.com/snowarch/iNiR) shell, as on
 
 It is the front door: what it knows it does itself, and every other command goes to the shell's `scripts/inir`.
 
+- **A menu that finds things**: `inir` alone lists everything it can do; type what you want in your own words
+  ("wallpaper", "undo", "test the beta") and Enter runs it. `inir find WORDS` starts there, and prints the matches
+  when piped.
+- **The channel**: `inir channel` shows or changes between stable and prerelease and updates to the one picked;
+  `inir channel stable` goes back.
 - **IPC calls** to a running shell (`inir <target> <function> [args]`), about 2.5 times
   faster than through the bash launcher (35 ms against 88 ms for `inir colorMode get`,
   2026-11-14, Ryzen 7 5700G).

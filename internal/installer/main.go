@@ -220,7 +220,8 @@ func (s *summary) print(m *Progress, logPath string) int {
 		logPath = "~" + logPath[len(home):]
 	}
 	b.WriteString("\n" + s.faint.Render("Full log  ") + s.muted.Render(logPath) + "\n")
-	b.WriteString(s.faint.Render("Checkup   ") + s.muted.Render("inir doctor"))
+	b.WriteString(s.faint.Render("Checkup   ") + s.muted.Render("inir doctor") + "\n")
+	b.WriteString(s.faint.Render("The rest  ") + s.muted.Render("inir, and type what you want to do"))
 	tone := t.Success
 	switch {
 	case m.Stopped:

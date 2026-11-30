@@ -537,8 +537,8 @@ func (c *checker) repo(s *step) {
 		s.fail("Repo checkout diverged from origin/" + tracked)
 		s.hint("Run: inir update --realign")
 	}
-	if branch != "main" && branch != "master" {
-		s.warn("Tracking non-release branch: " + branch)
+	if branch != "main" && branch != "master" && branch != "prerelease" {
+		s.warn("Tracking neither stable nor prerelease: " + branch)
 	}
 }
 

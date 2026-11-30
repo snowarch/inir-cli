@@ -26,6 +26,8 @@ type Command struct {
 	Flags  []Flag
 	Subs   []Sub
 	Hidden bool // run by the service or the shell, not offered to people
+	Also   string
+	Asks   bool
 	// Target names the IPC target whose functions also follow this word
 	// (`inir hub <function>`, `inir dev <function>`).
 	Target string
@@ -40,6 +42,7 @@ func withConfig(flags ...Flag) []Flag {
 }
 
 var yes = Flag{Name: "--yes", Desc: "Take each question's default answer"}
+var yesShort = Flag{Name: "-y", Desc: "Take each question's default answer"}
 var quiet = Flag{Name: "--quiet", Desc: "Print less"}
 
 var installFlags = []Flag{
@@ -68,22 +71,22 @@ var Commands = []Command{
 		Flag{Name: "--daemon", Desc: "In the background"},
 		Flag{Name: "--foreground", Desc: "In this terminal"},
 		Flag{Name: "--session", Desc: "As the session service starts it"})},
-	{Name: "start", Desc: "Start the shell", Flags: withConfig()},
+	{Name: "start", Desc: "Start the shell", Also: "launch", Flags: withConfig()},
 	{Name: "stop", Desc: "Stop the shell", Flags: withConfig()},
-	{Name: "restart", Desc: "Restart the shell", Flags: withConfig(quiet)},
+	{Name: "restart", Desc: "Restart the shell", Also: "reload refresh frozen stuck broken", Flags: withConfig(quiet)},
 	{Name: "kill", Desc: "Kill the shell process", Flags: withConfig()},
-	{Name: "settings", Desc: "Toggle settings", Flags: withConfig()},
+	{Name: "settings", Desc: "Open Settings, or close it", Also: "options preferences configure customize", Flags: withConfig()},
 	{Name: "open", Desc: "Open settings", Flags: withConfig()},
-	{Name: "welcome", Desc: "Open the welcome tour again", Flags: withConfig()},
-	{Name: "logs", Desc: "Runtime logs", Flags: []Flag{
+	{Name: "welcome", Desc: "Open the welcome tour again", Also: "first start tutorial guide", Flags: withConfig()},
+	{Name: "logs", Desc: "What the shell has been saying, errors included", Also: "error crash warning problem broken", Flags: []Flag{
 		{Name: "--issues", Desc: "Every warning and error since start, grouped"},
 		{Name: "-n", Desc: "Last N lines", Value: "N"},
 		{Name: "--lines", Desc: "Last N lines", Value: "N"},
 		{Name: "--full", Desc: "All categories"},
 		{Name: "--debug", Desc: "Run in the foreground with debug output"},
 		help}},
-	{Name: "status", Desc: "Install mode, update strategy and health"},
-	{Name: "doctor", Desc: "Check the install and fix what it can", Flags: withConfig(
+	{Name: "status", Desc: "How iNiR is installed here and whether it is healthy", Also: "version health info"},
+	{Name: "doctor", Desc: "Check the install and fix what it can", Also: "fix broken problem error not working help", Flags: withConfig(
 		Flag{Name: "--check", Desc: "Only check, change nothing"},
 		Flag{Name: "--json", Desc: "The report as JSON"},
 		Flag{Name: "--offline", Desc: "Do not fetch the repo's remote"},
@@ -94,22 +97,22 @@ var Commands = []Command{
 	{Name: "repair", Desc: "Doctor, restart and recent logs", Flags: withConfig()},
 	{Name: "install", Desc: "Install iNiR: packages, config and files", Flags: installFlags},
 	{Name: "reinstall", Desc: "Run the install again over this setup", Flags: []Flag{yes, quiet, help}},
-	{Name: "update", Desc: "Pull the latest iNiR, sync and restart", Flags: []Flag{
+	{Name: "update", Desc: "Get the newest iNiR of your channel", Also: "upgrade pull download new version", Flags: []Flag{
 		yes, quiet,
 		{Name: "--local", Desc: "Sync this checkout, no git pull"},
 		{Name: "--realign", Desc: "Realign an old checkout after rewritten history"},
 		{Name: "--dry-run", Desc: "Say what would change, change nothing"},
 		help}},
-	{Name: "rollback", Desc: "Restore a previous snapshot"},
-	{Name: "my-changes", Desc: "View or restore your preserved changes"},
-	{Name: "webengine", Desc: "Get Qt WebEngine for the Web Apps tab"},
-	{Name: "uninstall", Desc: "Remove iNiR from the system"},
-	{Name: "config", Desc: "View and edit shell settings"},
-	{Name: "info", Desc: "System and shell details"},
-	{Name: "backup", Desc: "Create a manual snapshot"},
+	{Name: "rollback", Desc: "Go back to how it was before an update", Also: "undo downgrade restore previous old version snapshot"},
+	{Name: "my-changes", Desc: "The edits of yours an update kept aside: see or restore them", Also: "local edits modified files"},
+	{Name: "webengine", Desc: "Get Qt WebEngine for the Web Apps tab", Also: "browser web apps"},
+	{Name: "uninstall", Desc: "Remove iNiR from the system", Also: "delete"},
+	{Name: "config", Desc: "View and edit shell settings", Also: "options json file"},
+	{Name: "info", Desc: "System and shell details", Also: "version hardware"},
+	{Name: "backup", Desc: "Save a snapshot you can go back to", Also: "save"},
 	{Name: "setup", Desc: "Run setup directly", Flags: withConfig()},
 	{Name: "version", Desc: "Show the version", Flags: []Flag{{Name: "--json", Desc: "As JSON"}, help}},
-	{Name: "theme", Desc: "Theming targets for other apps", Subs: []Sub{
+	{Name: "theme", Desc: "Theming targets for other apps", Also: "colors colours apps", Subs: []Sub{
 		{Name: "list-targets", Desc: "List declared theming targets"},
 		{Name: "inspect", Desc: "Manifest, module and inputs of a target"},
 		{Name: "doctor", Desc: "Validate all targets or one"},
@@ -118,7 +121,7 @@ var Commands = []Command{
 			{Name: "--category", Desc: "Group it belongs to", Value: "NAME"},
 			{Name: "--inputs", Desc: "Inputs it reads", Value: "LIST"}}},
 		{Name: "apply", Desc: "Apply one or more targets, or all"}}},
-	{Name: "hub", Desc: "Community hub: widgets, themes, web apps", Target: "hub", Flags: []Flag{
+	{Name: "hub", Desc: "Community hub: widgets, themes, web apps", Also: "download install plugin extension addon family material iris waffle", Target: "hub", Flags: []Flag{
 		{Name: "--json", Desc: "As JSON"}, help}, Subs: []Sub{
 		{Name: "list", Desc: "What the hub has", Flags: []Flag{
 			{Name: "--installed", Desc: "Only what you installed"},
@@ -160,8 +163,8 @@ var Commands = []Command{
 		{Name: "submit", Desc: "Send an item to the hub as a pull request", Flags: []Flag{
 			{Name: "--dry-run", Desc: "Check it and print the steps, run none"}}},
 		{Name: "preview", Desc: "Frame a widget's preview"}}},
-	{Name: "bind", Desc: "Make a Niri keybind for any inir call"},
-	{Name: "completions", Desc: "Shell completions", Subs: []Sub{
+	{Name: "bind", Desc: "Make a Niri keybind for any inir call", Also: "keyboard shortcut hotkey key"},
+	{Name: "completions", Desc: "Shell completions", Also: "tab bash zsh fish", Subs: []Sub{
 		{Name: "bash", Desc: "Print the bash completion"},
 		{Name: "zsh", Desc: "Print the zsh completion"},
 		{Name: "fish", Desc: "Print the fish completion"},
@@ -176,7 +179,7 @@ var Commands = []Command{
 		{Name: "restart", Desc: "Restart it"},
 		{Name: "status", Desc: "Whether it runs"},
 		{Name: "logs", Desc: "Its journal", Flags: []Flag{{Name: "--full", Desc: "All categories"}}}}},
-	{Name: "compositor", Desc: "Niri, Umbriel: where iNiR runs here", Subs: []Sub{
+	{Name: "compositor", Desc: "Niri, Umbriel: where iNiR runs here", Also: "switch session", Subs: []Sub{
 		{Name: "status", Desc: "What runs, what is installed, your pick"},
 		{Name: "add", Desc: "Set iNiR up on niri or umbriel"},
 		{Name: "remove", Desc: "Leave Umbriel as it is (remove umbriel)"},
@@ -185,7 +188,7 @@ var Commands = []Command{
 	{Name: "terminal", Desc: "Open the terminal", Flags: withConfig()},
 	{Name: "browser", Desc: "Open the browser", Flags: withConfig()},
 	{Name: "close-window", Desc: "Close the focused window", Flags: withConfig()},
-	{Name: "colorpicker", Desc: "Pick a color from the screen", Flags: []Flag{help}},
+	{Name: "colorpicker", Desc: "Pick a color from the screen", Also: "colour eyedropper", Flags: []Flag{help}},
 	{Name: "settings-window", Desc: "Open the family's Settings window", Flags: withConfig(
 		Flag{Name: "--toggle", Desc: "Close it if open"})},
 	{Name: "waffle-settings-window", Desc: "Old name of settings-window", Flags: withConfig(
@@ -224,7 +227,12 @@ var BinaryCommands = []Command{
 			{Name: "--no-toolkit", Desc: "Without the toolkit group"},
 			{Name: "--no-screencapture", Desc: "Without the screencapture group"},
 			{Name: "--no-fonts", Desc: "Without the fonts group"}}}}},
-	{Name: "look", Desc: "Your whole look in one file: share it, apply one, go back", Subs: []Sub{
+	{Name: "channel", Desc: "Which iNiR you get: stable, or prerelease to test what comes next", Asks: true,
+		Also: "switch change branch main testing tester beta try newest latest version go back", Flags: []Flag{yesShort, yes, help}, Subs: []Sub{
+			{Name: "stable", Desc: "Released versions, for everyday use"},
+			{Name: "prerelease", Desc: "The newest work, to test it before its release"}}},
+	{Name: "find", Desc: "Find a command by what you want to do", Also: "search help menu what can it do"},
+	{Name: "look", Desc: "Your whole look in one file: share it, apply one, go back", Also: "rice export import style preset", Subs: []Sub{
 		{Name: "export", Desc: "Write your look to FILE (stdout when piped or -)", Flags: []Flag{
 			{Name: "--name", Desc: "What to call it", Value: "NAME"},
 			{Name: "--wallpaper", Desc: "Link to the wallpaper for people who don't have it", Value: "URL"}}},

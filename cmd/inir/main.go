@@ -31,6 +31,9 @@ func main() {
 			delegate(args)
 		}
 	}()
+	if query, ok := menuOpens(args); ok {
+		os.Exit(runMenu(query))
+	}
 	if path, ok := wantsHelp(args); ok {
 		if code, handled := runHelp(path); handled {
 			os.Exit(code)
@@ -52,6 +55,10 @@ func main() {
 			if code, handled := runDoctor(args[1:]); handled {
 				os.Exit(code)
 			}
+		case "channel":
+			os.Exit(installer.Channel(args[1:]))
+		case "find":
+			os.Exit(runFind(strings.Join(args[1:], " ")))
 		case "deps":
 			os.Exit(runDeps(args[1:]))
 		case "hub":
