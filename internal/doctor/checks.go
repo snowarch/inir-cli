@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/snowarch/inir-cli/internal/buildinfo"
 	"github.com/snowarch/inir-cli/internal/shell"
 )
 
@@ -645,6 +646,9 @@ func (c *checker) scriptPermissions(s *step) {
 // --- 6 ------------------------------------------------------------------------
 
 func (c *checker) launcher(s *step) {
+	if c.binaryBehind() {
+		s.fixable("The inir command is older than this iNiR", "Installed the inir command")
+	}
 	strategy := c.e.Version().UpdateStrategy()
 	cmd := lookPath("inir")
 	expected := filepath.Join(c.e.BinHome, "inir")
@@ -695,6 +699,17 @@ func (c *checker) launcher(s *step) {
 		s.fixable("Desktop integration out of date", "Refreshed desktop integration")
 	}
 	s.pass("Launcher current")
+}
+
+func (c *checker) binaryBehind() bool {
+	var pins struct {
+		CLI struct{ Version string } `json:"cli"`
+	}
+	exe, err := os.Executable()
+	return err == nil && exe == filepath.Join(c.e.DataHome, "inir", "cli", "inir") && buildinfo.Version != "dev" &&
+		c.e.Getenv("INIR_FETCH_CLI") != "0" && c.repoRoot() != "" &&
+		readJSON(filepath.Join(c.repoRoot(), "sdata", "prebuilt.json"), &pins) &&
+		buildinfo.Newer(pins.CLI.Version, buildinfo.Version)
 }
 
 // desktopIntegrationStale is whether sync_user_desktop_integration_from_repo

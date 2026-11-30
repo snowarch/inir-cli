@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/snowarch/inir-cli/internal/buildinfo"
 	"github.com/snowarch/inir-cli/internal/doctor"
 )
 
@@ -145,5 +146,39 @@ func TestInstalledReadsTheCloneOfACopiedInstall(t *testing.T) {
 	}
 	if in.head() == was {
 		t.Error("the clone moved and head did not")
+	}
+}
+
+func TestKeepCLI(t *testing.T) {
+	was := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = was })
+	buildinfo.Version = "0.2.20"
+	pin := func(v string) string { return `{"cli":{"version":"` + v + `"}}` }
+	for _, c := range []struct {
+		name, here, there string
+		keep              bool
+	}{
+		{"going to an older one", "0.2.9", "0.2.9", true},
+		{"a checkout behind", "0.2.9", "0.2.21", false},
+		{"the same", "0.2.20", "0.2.20", false},
+		{"a newer one", "0.2.21", "0.2.21", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("INIR_FETCH_CLI", "")
+			origin, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
+			sh(t, origin, "init", "-q", "-b", "main")
+			if err := os.MkdirAll(filepath.Join(origin, "sdata"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			commit(t, origin, "sdata/prebuilt.json", pin(c.here))
+			sh(t, origin, "clone", "-q", origin, repo)
+			if c.there != c.here {
+				commit(t, origin, "sdata/prebuilt.json", pin(c.there))
+			}
+			keepCLI(repo)
+			if got := os.Getenv("INIR_FETCH_CLI") == "0"; got != c.keep {
+				t.Fatalf("keeps %v, want %v", got, c.keep)
+			}
+		})
 	}
 }

@@ -1,7 +1,12 @@
 // Package buildinfo holds what a release stamps into the binary (goreleaser ldflags).
 package buildinfo
 
-import "runtime/debug"
+import (
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+)
 
 var (
 	Version = "dev"
@@ -24,4 +29,25 @@ func String() string {
 		return Version
 	}
 	return Version + " (" + commit + ")"
+}
+
+// Newer reports whether version a is above b.
+func Newer(a, b string) bool { return slices.Compare(versionKey(a), versionKey(b)) > 0 }
+
+func versionKey(text string) []int {
+	if text == "" {
+		text = "0"
+	}
+	var out []int
+	for _, piece := range strings.Split(strings.SplitN(text, "-", 2)[0], ".") {
+		n, err := strconv.Atoi(piece)
+		if err != nil || n < 0 {
+			n = 0
+		}
+		out = append(out, n)
+	}
+	for len(out) < 3 {
+		out = append(out, 0)
+	}
+	return out
 }

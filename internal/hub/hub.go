@@ -23,11 +23,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/snowarch/inir-cli/internal/buildinfo"
 	"github.com/snowarch/inir-cli/internal/netdown"
 	"github.com/snowarch/inir-cli/internal/shell"
 )
@@ -279,38 +279,17 @@ func (e *Env) target(kind, id string) string {
 
 func (e *Env) present(kind, id string) bool { return exists(e.target(kind, id)) }
 
-func versionKey(text string) []int {
-	if text == "" {
-		text = "0"
-	}
-	var out []int
-	for _, piece := range strings.Split(strings.SplitN(text, "-", 2)[0], ".") {
-		n, err := strconv.Atoi(piece)
-		if err != nil || n < 0 {
-			n = 0
-		}
-		out = append(out, n)
-	}
-	for len(out) < 3 {
-		out = append(out, 0)
-	}
-	return out
-}
-
-// newer reports whether version a is above b.
 // changesAfter is what an update brings: the catalogue's notes for every version above the one installed.
 func changesAfter(item Item, installed string) []any {
 	out := []any{}
 	list, _ := item["changes"].([]any)
 	for _, c := range list {
-		if m, ok := c.(map[string]any); ok && newer(str(m, "version"), installed) {
+		if m, ok := c.(map[string]any); ok && buildinfo.Newer(str(m, "version"), installed) {
 			out = append(out, m)
 		}
 	}
 	return out
 }
-
-func newer(a, b string) bool { return slices.Compare(versionKey(a), versionKey(b)) > 0 }
 
 func toURL(source string) string {
 	if strings.Contains(source, "://") {
@@ -545,7 +524,7 @@ func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 				continue
 			}
 			at, listed := seen[id]
-			if listed && (source != Prerelease || !newer(str(raw, "version"), str(items[at], "version"))) {
+			if listed && (source != Prerelease || !buildinfo.Newer(str(raw, "version"), str(items[at], "version"))) {
 				continue
 			}
 			if kind.Plugin && (early || !validProvides(str(raw, "provides"))) {
@@ -678,12 +657,12 @@ func (e *Env) Annotate(items []Item) []Item {
 			item["installedBlocked"] = e.pulledFor(r.Source, id, r.Version)
 		}
 		left := r.Source == Prerelease && !slices.Contains(e.Sources, Prerelease) && str(item, "version") != r.Version
-		item["update"] = ok && (newer(str(item, "version"), r.Version) || left)
+		item["update"] = ok && (buildinfo.Newer(str(item, "version"), r.Version) || left)
 		item["news"] = []any{}
 		if item["update"] == true {
 			item["news"] = changesAfter(item, r.Version)
 		}
-		item["compatible"] = str(item, "minInir") == "" || !newer(str(item, "minInir"), current)
+		item["compatible"] = str(item, "minInir") == "" || !buildinfo.Newer(str(item, "minInir"), current)
 		k, _ := KindOf(kind)
 		item["conflict"] = !ok && (e.present(kind, id) || (k.Plugin && e.linkTaken(id, str(item, "provides"))))
 	}

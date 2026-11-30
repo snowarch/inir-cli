@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/snowarch/inir-cli/internal/buildinfo"
 )
 
 // What a hub repo checks and builds: every item validated against what its code does, then packed
@@ -699,14 +701,14 @@ func (r *Repo) changes(hubFile string, hub map[string]any, version string) []Cha
 			r.errorf(hubFile, `"changes" › "%s": an x.y.z version with 1-6 lines of up to 140 characters`, v)
 			continue
 		}
-		if semverRE.MatchString(version) && newer(v, version) {
+		if semverRE.MatchString(version) && buildinfo.Newer(v, version) {
 			r.errorf(hubFile, `"changes" › "%s" is above "version" (%s)`, v, version)
 			continue
 		}
 		out = append(out, Change{v, strs})
 	}
 	slices.SortFunc(out, func(a, b Change) int {
-		if newer(a.Version, b.Version) {
+		if buildinfo.Newer(a.Version, b.Version) {
 			return -1
 		}
 		return 1
@@ -962,7 +964,7 @@ func (r *Repo) Bumps(base string) {
 		if !semverRE.MatchString(was.Version) || !semverRE.MatchString(now.Version) {
 			continue
 		}
-		if !newer(now.Version, was.Version) {
+		if !buildinfo.Newer(now.Version, was.Version) {
 			r.errorf(filepath.Join(folder, "hub.json"), `files changed: raise "version" so installed copies update`)
 		} else if _, said := now.Changes[now.Version]; !said {
 			r.errorf(filepath.Join(folder, "hub.json"), `"changes" › "%s": say what people will notice in this version`, now.Version)

@@ -110,6 +110,7 @@ func Channel(args []string) int {
 			"Nothing changed: you are still on "+channelName(branch)+".\n\n"+err.Error()))
 		return 1
 	}
+	keepCLI(was.repo)
 	code, again := 0, "inir channel "+to.name
 	if asks {
 		code = apply(t, was, nil, false, again)
