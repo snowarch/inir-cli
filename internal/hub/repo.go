@@ -84,6 +84,9 @@ type Repo struct {
 	// PackagesAt is where build says each package can also be downloaded (the packages release, whose
 	// download counts are the hub's downloads); clients fall back to the package beside the index.
 	PackagesAt string
+	// Base is the iNiR commit build says the plugins were made on (the prerelease catalogue: its items move with no
+	// release, so minInir can't tell which base they need).
+	Base string
 
 	ignoredFiles map[string]bool
 }
@@ -893,6 +896,9 @@ func (r *Repo) Build(out string) (int, error) {
 		"schema": 1, "name": "iNiR Hub", "home": "https://github.com/snowarch/inir-hub",
 		"commit": r.git("rev-parse", "HEAD"), "generated": time.Now().UTC().Format("2006-01-02T15:04:05+00:00"),
 		"permissions": Permissions, "items": orNone(items), "blocked": append([]Pull{}, pulls...),
+	}
+	if r.Base != "" {
+		index["name"], index["base"] = "iNiR Hub (prerelease)", r.Base
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

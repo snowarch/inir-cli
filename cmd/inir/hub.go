@@ -41,8 +41,10 @@ In a hub repo:
   audit [ITEM_DIR...] [--markdown]      what each item may do, runs, reaches and touches, and its quality score
   bumps [--base REF]                    changed items must raise their version (default origin/main; check does it too)
   new KIND ID [--author GH]             start an item from templates/KIND
-  build [--out DIR] [--packages-at URL] index.json, packages, previews, gallery (default dist); URL: where each
-                                        package is also downloaded and counted (the packages release)
+  build [--out DIR] [--packages-at URL] [--base COMMIT]
+                                        index.json, packages, previews, gallery (default dist); URL: where each
+                                        package is also downloaded and counted (the packages release); COMMIT: the
+                                        iNiR commit its plugins need (the prerelease catalogue)
   stats [--repo OWNER/NAME] [--category SLUG] [--open] [--out FILE]
                                         downloads from the packages release, votes from each item's Discussion in
                                         that category (--open starts the missing ones) into stats.json
@@ -505,6 +507,7 @@ func runHubRepo(verb string, args []string, asJSON bool) int {
 			fmt.Fprintln(os.Stderr, "inir hub: --packages-at takes an https:// address")
 			return 2
 		}
+		repo.Base = flag("--base", "")
 		out := flag("--out", repo.Root+"/dist")
 		n, err := repo.Build(out)
 		repo.Report()

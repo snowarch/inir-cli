@@ -151,7 +151,8 @@ var Commands = []Command{
 		{Name: "new", Desc: "Start an item from a template"},
 		{Name: "build", Desc: "Build a hub repo's catalogue", Flags: []Flag{
 			{Name: "--out", Desc: "Folder to write (default dist)", Value: "DIR"},
-			{Name: "--packages-at", Desc: "Where each package is also downloaded and counted", Value: "URL"}}},
+			{Name: "--packages-at", Desc: "Where each package is also downloaded and counted", Value: "URL"},
+			{Name: "--base", Desc: "The iNiR commit its plugins need (the prerelease catalogue)", Value: "COMMIT"}}},
 		{Name: "stats", Desc: "Gather downloads, installs, votes and reactions into stats.json", Flags: []Flag{
 			{Name: "--repo", Desc: "The hub on GitHub (default snowarch/inir-hub)", Value: "OWNER/NAME"},
 			{Name: "--no-relays", Desc: "Count downloads only"},
