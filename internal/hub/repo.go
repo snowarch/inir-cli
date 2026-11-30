@@ -462,9 +462,6 @@ func (r *Repo) check(folder string) *entry {
 		}
 		e.item["surfaces"], e.item["families"] = surfaces, families
 		e.item["icon"] = orDefault(text(native, "icon"), "widgets")
-		if nativeVersion != version {
-			r.errorf(nativeFile, `"version" (%s) must match hub.json (%s)`, nativeVersion, version)
-		}
 	case "theme":
 		if _, isBool := native["darkmode"].(bool); !isBool {
 			r.errorf(nativeFile, `"darkmode" is true or false`)
@@ -542,9 +539,6 @@ func (r *Repo) check(folder string) *entry {
 			r.errorf(nativeFile, "iconPath %s does not exist", icon)
 		}
 		e.item["surfaces"], e.item["families"], e.item["icon"], e.item["url"] = []string{"sidebar"}, []string{"material"}, orDefault(text(native, "icon"), "language"), u
-		if nativeVersion != version {
-			r.errorf(nativeFile, `"version" (%s) must match hub.json (%s)`, nativeVersion, version)
-		}
 	default: // family, component, design
 		if text(native, "id") != id {
 			r.errorf(nativeFile, `"id" must be "%s" (the folder name)`, id)
@@ -591,6 +585,10 @@ func (r *Repo) check(folder string) *entry {
 		if len(needs) > 0 {
 			e.item["requires"] = needs
 		}
+	}
+
+	if kind.Name != "theme" && kind.Name != "iris-theme" && nativeVersion != version {
+		r.errorf(nativeFile, `"version" (%s) must match hub.json (%s)`, nativeVersion, version)
 	}
 
 	// What the code does against what it says it does, and what it may never do (audit.go).

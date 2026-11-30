@@ -294,6 +294,18 @@ func TestCheckParts(t *testing.T) {
 	}
 }
 
+func TestCheckVersionsMatch(t *testing.T) {
+	r, write := checkRepo(t)
+	write(map[string]string{
+		"components/corner/hub.json":    `{"version": "1.0.1", "provides": "modules/corner"}`,
+		"components/corner/plugin.json": `{"id": "corner", "name": "Corner", "kind": "component", "version": "1.0.2", "parts": {}}`,
+	})
+	r.Validate(nil)
+	if !has(r.Errors, `"version" (1.0.2) must match hub.json (1.0.1)`) {
+		t.Fatalf("a plugin whose two versions differ passed: %v", r.Errors)
+	}
+}
+
 func TestCheckOpensByMouse(t *testing.T) {
 	panel := func(target, fn string) string {
 		return "import QtQuick\nimport Quickshell.Io\nItem {\n    /// Media corner.\n    IpcHandler {\n        target: \"" + target + "\"\n        /// Opens or closes it.\n        function " + fn + "(): void {}\n    }\n}\n"
