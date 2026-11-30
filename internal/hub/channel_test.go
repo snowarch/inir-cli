@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// The branch of the base's checkout picks the catalogue: main reads hub main, prerelease reads hub prerelease too.
 func TestTheBaseBranchPicksTheCatalogue(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("INIR_HUB_SOURCES", "")

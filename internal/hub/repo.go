@@ -84,9 +84,7 @@ type Repo struct {
 	// PackagesAt is where build says each package can also be downloaded (the packages release, whose
 	// download counts are the hub's downloads); clients fall back to the package beside the index.
 	PackagesAt string
-	// Base is the iNiR commit build says the plugins were made on (the prerelease catalogue: its items move with no
-	// release, so minInir can't tell which base they need).
-	Base string
+	Base       string
 
 	ignoredFiles map[string]bool
 }

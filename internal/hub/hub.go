@@ -32,8 +32,6 @@ import (
 	"github.com/snowarch/inir-cli/internal/shell"
 )
 
-// Official is the catalogue of hub main, read by every install. Prerelease is the one of hub prerelease, read beside
-// it by a base whose checkout is on the prerelease branch: the newer version of an item wins.
 var (
 	Official   = "https://inir.space/hub/index.json"
 	Prerelease = "https://inir.space/hub/prerelease/index.json"
@@ -235,8 +233,6 @@ func (e *Env) sources() []string {
 	return out
 }
 
-// checkout is the git checkout the base comes from: the one setup works on (INIR_REPO_ROOT), the shell itself when it
-// runs from one, else the one setup recorded; "" for a package.
 func (e *Env) checkout() string {
 	var v struct {
 		RepoPath string `json:"repo_path"`
@@ -252,7 +248,6 @@ func (e *Env) checkout() string {
 	return ""
 }
 
-// branch is the one the base's checkout is on, "" when it is detached or there is none.
 func (e *Env) branch() string {
 	dir := e.checkout()
 	if dir == "" {
@@ -262,7 +257,6 @@ func (e *Env) branch() string {
 	return strings.TrimSpace(string(out))
 }
 
-// hasBase: the base's checkout holds this commit of iNiR.
 func (e *Env) hasBase(commit string) bool {
 	dir := e.checkout()
 	return dir != "" && exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", commit, "HEAD").Run() == nil
@@ -393,7 +387,7 @@ type Source struct {
 type index struct {
 	Name   string
 	Home   string
-	Base   string // the iNiR commit its plugins were made on; "" when minInir says it all
+	Base   string
 	Items  []map[string]any
 	Pulled []Pull
 }
@@ -510,11 +504,9 @@ func join(base, ref string) string {
 	return b.ResolveReference(r).String()
 }
 
-// Catalogue is every source's items (the first source wins an id, a newer version in Prerelease aside) and each
-// source's state; a source whose copy is older than maxAge is fetched first.
 func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 	var items []Item
-	seen := map[string]int{} // where each id is in items
+	seen := map[string]int{}
 	var states []Source
 	now := time.Now().Unix()
 	for _, source := range e.Sources {
@@ -544,7 +536,6 @@ func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 			branch = "prerelease"
 			e.pulled[source] = slices.Concat(idx.Pulled, e.pulled[Official])
 		}
-		// A plugin made on a newer base than this one would not load: what main has stays until inir update.
 		early := idx.Base != "" && !e.hasBase(idx.Base)
 		for _, raw := range idx.Items {
 			id, kindName := str(raw, "id"), str(raw, "kind")
@@ -686,7 +677,6 @@ func (e *Env) Annotate(items []Item) []Item {
 			item["installed"] = r.Version
 			item["installedBlocked"] = e.pulledFor(r.Source, id, r.Version)
 		}
-		// a base that left the prerelease branch goes back to what main has, older or not
 		left := r.Source == Prerelease && !slices.Contains(e.Sources, Prerelease) && str(item, "version") != r.Version
 		item["update"] = ok && (newer(str(item, "version"), r.Version) || left)
 		item["news"] = []any{}
