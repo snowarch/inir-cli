@@ -19,10 +19,10 @@ It is the front door: what it knows it does itself, and every other command goes
   small: on every Tab they ask `inir __complete`, which knows the launcher's commands and
   flags (`internal/cli`) and reads the installed shell's IPC surface, so they follow the
   shell without being regenerated.
-- **Doctor**: the 25 checks of setup's doctor, step for step and with the same verdicts.
-  `inir doctor --check` changes nothing, `--json` prints the report. A plain `inir doctor`
-  repairs through the bash doctor, one failing step at a time (`setup doctor --only=N`), so
-  the repairs are the same code as before.
+- **Doctor**: checks the install and the session and repairs what it finds, in Go (wallpapers,
+  the service, settings, other shells, the session) or through the bash doctor, one failing
+  step at a time (`setup doctor --only=N`). `inir doctor --check` changes nothing, `--json`
+  prints the report, and a word (`inir doctor wallpaper`) picks what to check.
 - **The hub**: `inir hub` finds, installs, updates and removes what people make, and holds
   the tools the hub repo runs on itself (`new`, `check`, `validate`, `audit`, `bumps`,
   `build`, `submit`). `inir hub check` is what a pull request must pass, run on the
