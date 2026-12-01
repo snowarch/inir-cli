@@ -1,8 +1,11 @@
 package doctor
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,6 +48,10 @@ func checkStep(c *checker, n int) *step {
 	return s
 }
 
+func mendStep(c *checker, n int) StepResult {
+	return c.repair(Steps[n-1], c.look(Steps[n-1]), Options{})
+}
+
 func want(t *testing.T, name string, s *step, status Status) {
 	t.Helper()
 	if got := s.status(); got != status {
@@ -79,14 +86,30 @@ func TestScriptPermissions(t *testing.T) {
 
 func TestUserConfig(t *testing.T) {
 	e, c := fixture(t)
-	c.jq = true
+	cfg := filepath.Join(e.ConfDir, "config.json")
 	want(t, "absent", checkStep(c, 7), StatusPass)
-	write(t, filepath.Join(e.ConfDir, "config.json"), `{"a": 1}`, 0o644)
+	write(t, cfg, `{"a": 1}`, 0o644)
 	want(t, "valid", checkStep(c, 7), StatusPass)
-	write(t, filepath.Join(e.ConfDir, "config.json"), `{"a": `, 0o644)
-	want(t, "broken", checkStep(c, 7), StatusFail)
-	c.jq = false // bash skips the parse without jq
-	want(t, "broken without jq", checkStep(c, 7), StatusPass)
+
+	write(t, cfg, "{\n  // mine\n  \"url\": \"http://x/*y*/\",\n  \"list\": [1, 2,],\n}\n}", 0o644)
+	if r := mendStep(c, 7); r.Status != StatusFixed {
+		t.Errorf("hand edited: %v", r)
+	}
+	var m map[string]any
+	if !readJSON(cfg, &m) || m["url"] != "http://x/*y*/" || len(m["list"].([]any)) != 2 {
+		t.Errorf("kept %v", m)
+	}
+
+	write(t, filepath.Join(e.ConfDir, "backups", "2026-01-01", "config.json"), `{"kept": true}`, 0o644)
+	write(t, cfg, `{"a": `, 0o644)
+	m = nil
+	r := mendStep(c, 7)
+	if r.Status != StatusFixed || !readJSON(cfg, &m) || m["kept"] != true {
+		t.Errorf("from the backup: %v %v", r, m)
+	}
+	if left, _ := filepath.Glob(cfg + ".bak-*"); len(left) == 0 {
+		t.Error("the broken file is not kept")
+	}
 }
 
 func TestStateDirectoriesAndManifest(t *testing.T) {
@@ -116,12 +139,137 @@ func TestVersionTracking(t *testing.T) {
 func TestWallpapers(t *testing.T) {
 	e, c := fixture(t)
 	t.Setenv("PATH", t.TempDir()) // no xdg-user-dir: Pictures under the fake HOME
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	c.procs = func() []process { return nil }
 	want(t, "no dir", checkStep(c, 22), StatusPass)
 	dir := filepath.Join(e.Home, "Pictures", "Wallpapers")
-	write(t, filepath.Join(dir, "a.png"), "png", 0o644)
+	good := filepath.Join(dir, "a.png")
+	write(t, good, "png", 0o644)
 	want(t, "healthy", checkStep(c, 22), StatusPass)
+
 	write(t, filepath.Join(dir, "b.JPG"), "", 0o644)
-	want(t, "empty one", checkStep(c, 22), StatusFixable)
+	write(t, filepath.Join(e.ConfDir, "config.json"), `{"background": {"wallpaperPath": "file:///gone.jpg", "parallax": {"zoom": 1.07},
+		"wallpapersByMonitor": [{"monitor": "DP-1", "path": "/gone.mp4"}, {"monitor": "DP-2", "path": "`+good+`"}]}}`, 0o644)
+	want(t, "empty and lost", checkStep(c, 22), StatusFixable)
+	if r := mendStep(c, 22); r.Status != StatusFixed {
+		t.Errorf("mended: %v", r)
+	}
+	cfg := c.config()
+	if got := digString(cfg, "background.wallpaperPath"); got != good {
+		t.Errorf("wallpaper is %q", got)
+	}
+	if left := dig(cfg, "background.wallpapersByMonitor").([]any); len(left) != 1 || digString(left[0], "monitor") != "DP-2" {
+		t.Errorf("screens %v", left)
+	}
+	if dig(cfg, "background.parallax.zoom") != 1.07 {
+		t.Errorf("another setting changed: %v", cfg)
+	}
+	if exists(filepath.Join(dir, "b.JPG")) {
+		t.Error("the empty picture is still there")
+	}
+	want(t, "again", checkStep(c, 22), StatusPass)
+}
+
+func TestAnotherWallpaperProgramIsRetired(t *testing.T) {
+	e, c := fixture(t)
+	startup := filepath.Join(e.ConfigHome, "niri", "config.d", "50-startup.kdl")
+	write(t, startup, "spawn-at-startup \"inir\" \"x\"\n  spawn-at-startup \"/usr/bin/swaybg\" \"-i\" \"a.png\"\nspawn-sh-at-startup \"swaybg -i b\"\n", 0o644)
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go cmd.Wait()
+	c.procs = func() []process {
+		if !alive(cmd.Process.Pid) {
+			return nil
+		}
+		return []process{{cmd.Process.Pid, "swaybg", []string{"swaybg"}}}
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	if r := mendStep(c, 22); r.Status != StatusFixed {
+		t.Fatalf("%v", r)
+	}
+	data, _ := os.ReadFile(startup)
+	if got := string(data); got != "spawn-at-startup \"inir\" \"x\"\n  /-spawn-at-startup \"/usr/bin/swaybg\" \"-i\" \"a.png\"\n/-spawn-sh-at-startup \"swaybg -i b\"\n" {
+		t.Errorf("startup is now %q", got)
+	}
+	if alive(cmd.Process.Pid) {
+		t.Error("still running")
+	}
+	if kept, _ := filepath.Glob(startup + ".bak-*"); len(kept) == 0 {
+		t.Error("no copy of the startup file")
+	}
+
+	write(t, filepath.Join(e.ConfDir, "config.json"), `{"enabledPanels": ["iiBar"]}`, 0o644)
+	c.procs = func() []process { return []process{{1, "swaybg", nil}} }
+	want(t, "the person's own background", checkStep(c, 22), StatusPass)
+}
+
+func TestARepairThatFailsIsAFailure(t *testing.T) {
+	_, c := fixture(t)
+	st := Step{N: 1, ID: "x", Title: "Checking x", check: func(_ *checker, s *step) {
+		s.mend("broken", "Fixed x", func() error { return errors.New("no way") })
+	}}
+	r := c.repair(st, c.look(st), Options{})
+	if r.Status != StatusFail || len(r.Lines) != 2 || r.Lines[0].Level != LevelFail || r.Lines[1].Text != "no way" {
+		t.Errorf("%v", r)
+	}
+	st.Fixer = true
+	st.check = func(_ *checker, s *step) { s.fixable("missing", "Installed") }
+	if r := c.repair(st, c.look(st), Options{}); r.Status != StatusFail {
+		t.Errorf("without a bash doctor: %v", r)
+	}
+	for _, l := range c.repair(st, c.look(st), Options{}).Lines {
+		if l.Level == LevelFixable {
+			t.Errorf("still offers to fix it: %v", l)
+		}
+	}
+}
+
+func TestNiriIncludesComeBack(t *testing.T) {
+	e, c := fixture(t)
+	t.Setenv("PATH", t.TempDir())
+	write(t, filepath.Join(e.ConfigHome, "niri", "config.kdl"), "include \"config.d/70-binds.kdl\"\n", 0o644)
+	write(t, filepath.Join(e.RuntimeDir, "defaults", "niri", "config.d", "70-binds.kdl"), "binds {\n    Mod+Space { spawn \"inir\" \"overview\" \"toggle\"; }\n}\n", 0o644)
+	if r := mendStep(c, 24); r.Status != StatusFixed {
+		t.Fatalf("%v", r)
+	}
+	s := checkStep(c, 24)
+	want(t, "restored", s, StatusPass)
+	for _, l := range s.lines {
+		if l.Level == LevelWarn {
+			t.Errorf("keys not seen: %v", l)
+		}
+	}
+}
+
+func TestOtherShells(t *testing.T) {
+	e, c := fixture(t)
+	t.Setenv("PATH", t.TempDir())
+	c.procs = func() []process {
+		return []process{{1, "qs", []string{"qs", "-p", e.RuntimeDir}}, {2, "qs", []string{"qs", "-c", "notes"}}}
+	}
+	want(t, "ours and a small window", checkStep(c, 21), StatusPass)
+	c.procs = func() []process { return []process{{1, "qs", []string{"qs", "-c", "noctalia-shell"}}} }
+	want(t, "noctalia", checkStep(c, 21), StatusFixable)
+	c.procs = func() []process { return []process{{1, "waybar", nil}} }
+	want(t, "waybar", checkStep(c, 21), StatusFixable)
+	write(t, filepath.Join(e.ConfDir, "config.json"), `{"enabledPanels": ["iiBackground"]}`, 0o644)
+	want(t, "waybar, the shell's bar off", checkStep(c, 21), StatusPass)
+	c.procs = func() []process { return []process{{1, "mako", nil}} }
+	want(t, "mako", checkStep(c, 20), StatusFixable)
+}
+
+func TestFind(t *testing.T) {
+	for word, n := range map[string]int{"wallpaper": 22, "Wallpapers": 22, "sound": 26, "keys": 24, "password": 16, "waybar": 21} {
+		if got := Find(word); !slices.Contains(got, n) {
+			t.Errorf("%s finds %v", word, got)
+		}
+	}
+	if got := Find("zzz"); len(got) != 0 {
+		t.Errorf("zzz finds %v", got)
+	}
 }
 
 func TestEnvironmentProfiles(t *testing.T) {

@@ -110,8 +110,9 @@ func (c *checker) service(s *step) {
 		if result == "" {
 			result = "unknown result"
 		}
-		s.fail("Shell service failed (" + result + ")")
-		s.hint("Run: inir logs")
+		s.mend("The shell gave up ("+result+")", "Started the shell again", c.startService)
+	} else if active == "inactive" && c.compositorUp() && c.shellInstances() == 0 {
+		s.mend("The shell is not running", "Started the shell", c.startService)
 	}
 	if kill != "" && kill != "process" {
 		s.fail("inir.service KillMode is '" + kill + "'")
@@ -147,8 +148,14 @@ func (c *checker) service(s *step) {
 			s.fixable("inir.service not wired to "+strings.Join(missing, " "), "Enabled inir.service for "+strings.Join(missing, " "))
 		}
 		if len(stale) > 0 {
-			s.fail("Stale service links found: " + strings.Join(stale, " "))
-			s.hint("Run: inir service disable && inir service enable")
+			s.mend("inir.service also starts with "+strings.Join(stale, " "), "The shell starts only with your compositor", func() error {
+				for _, unit := range stale {
+					if err := os.Remove(filepath.Join(userDir, unit+".wants", "inir.service")); err != nil {
+						return err
+					}
+				}
+				return userctl("daemon-reload")
+			})
 		}
 	}
 	if len(expected) == 0 {

@@ -2,7 +2,6 @@ package doctor
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -19,8 +18,8 @@ import (
 	"github.com/snowarch/inir-cli/internal/shell"
 )
 
-// Step is one numbered check of the bash doctor. Fixer marks the steps whose
-// bash function repairs what it finds; the others only report.
+// Step is one numbered check. Fixer marks the steps whose bash function repairs what it finds; what a check can repair
+// itself it adds with step.mend.
 type Step struct {
 	N     int
 	ID    string
@@ -29,7 +28,7 @@ type Step struct {
 	check func(*checker, *step)
 }
 
-// Steps are run_doctor_with_fixes' 25 steps, in its order and with its titles.
+// Steps are run_doctor_with_fixes' 25 steps, in its order and with its titles, and the ones only this doctor has.
 var Steps = []Step{
 	{1, "dependencies", "Checking dependencies", true, (*checker).dependencies},
 	{2, "fonts", "Checking fonts", true, (*checker).fonts},
@@ -50,12 +49,13 @@ var Steps = []Step{
 	{17, "quickshell", "Checking Quickshell", true, (*checker).quickshellLoads},
 	{18, "theme-colors", "Checking theme colors", true, (*checker).themeColors},
 	{19, "qt-theming", "Checking Qt theming", true, (*checker).qtTheming},
-	{20, "conflicting-services", "Checking conflicting services", true, (*checker).conflictingServices},
+	{20, "conflicting-services", "Checking conflicting services", false, (*checker).conflictingServices},
 	{21, "conflicting-shells", "Checking other shells", false, (*checker).conflictingShells},
-	{22, "wallpapers", "Checking wallpaper health", true, (*checker).wallpapers},
+	{22, "wallpapers", "Checking wallpapers", false, (*checker).wallpapers},
 	{23, "environment", "Checking environment variables", true, (*checker).environment},
 	{24, "niri-config", "Checking Niri config", false, (*checker).niriConfig},
 	{25, "graphics", "Checking graphics renderer", false, (*checker).graphics},
+	{26, "session", "Checking session services", false, (*checker).session},
 }
 
 type checker struct {
@@ -64,6 +64,9 @@ type checker struct {
 	runtimeReported   bool
 	jq                bool
 	usableUserSystemd *bool
+	asks              bool      // someone is at the terminal to answer
+	out               io.Writer // where a repair that asks shows itself
+	procs             func() []process
 }
 
 func (c *checker) systemd() bool {
@@ -747,52 +750,6 @@ func (c *checker) desktopIntegrationStale() bool {
 }
 
 // --- 7, 8 ---------------------------------------------------------------------
-
-func (c *checker) userConfig(s *step) {
-	cfg := filepath.Join(c.e.ConfDir, "config.json")
-	if !isFile(cfg) {
-		s.pass("User config (using defaults)")
-		return
-	}
-	if c.jq && !jsonStream(cfg) {
-		s.fail("Invalid JSON: " + cfg)
-		s.hint("Backup and delete to reset")
-		return
-	}
-	s.pass("User config valid")
-}
-
-// jsonStream is `jq empty`: zero or more JSON values and nothing else.
-func jsonStream(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
-	for {
-		var v any
-		if err := dec.Decode(&v); err == io.EOF {
-			return true
-		} else if err != nil {
-			return false
-		}
-	}
-}
-
-func (c *checker) stateDirectories(s *step) {
-	created := 0
-	for _, d := range []string{filepath.Join(c.e.StateHome, "quickshell", "user"), filepath.Join(c.e.CacheHome, "quickshell"), c.e.ConfDir} {
-		if !isDir(d) {
-			created++
-		}
-	}
-	if created > 0 {
-		s.fixable(fmt.Sprintf("%d state directory(ies) missing", created), fmt.Sprintf("Created %d directory(ies)", created))
-	} else {
-		s.pass("State directories exist")
-	}
-}
 
 // --- 9, 10 --------------------------------------------------------------------
 
@@ -1537,83 +1494,8 @@ func (c *checker) qtTheming(s *step) {
 
 // --- 20, 21, 22 ---------------------------------------------------------------
 
-func (c *checker) conflictingServices(s *step) {
-	var running []string
-	for _, name := range []string{"dunst", "mako", "swaync"} {
-		if _, code := run(5*time.Second, "pgrep", "-x", name); code == 0 {
-			running = append(running, name)
-		}
-	}
-	if len(running) == 0 {
-		s.pass("No conflicting notification daemons")
-		return
-	}
-	how := "restart manually if desired"
-	if c.systemd() {
-		how = "re-enable with systemctl --user if desired"
-	}
-	s.fixable("Conflicting notification daemons running: "+strings.Join(running, " "),
-		"Stopped conflicting: "+strings.Join(running, " ")+" (iNiR has built-in notifications; "+how+")")
-}
-
 var conflictingShellPackages = []string{"cachyos-niri-noctalia", "noctalia-shell", "noctalia-qs", "noctalia-qs-git",
 	"dms-shell", "dms-shell-git", "caelestia-shell", "caelestia-shell-git", "bms-shell-bin"}
-
-func (c *checker) conflictingShells(s *step) {
-	var found []string
-	switch {
-	case lookPath("pacman") != "":
-		for _, p := range conflictingShellPackages {
-			if _, code := run(10*time.Second, "pacman", "-Qi", p); code == 0 {
-				found = append(found, p)
-			}
-		}
-	case lookPath("xbps-query") != "":
-		for _, p := range conflictingShellPackages {
-			if _, code := run(10*time.Second, "xbps-query", "-p", "pkgver", p); code == 0 {
-				found = append(found, p)
-			}
-		}
-	default:
-		s.pass("Conflicting shells (package manager unsupported, skipped)")
-		return
-	}
-	// They can stay: iNiR runs on its own runtime and config; only two shells in one session clash.
-	if len(found) > 0 {
-		s.pass("Other shells installed: " + strings.Join(found, " ") + " (fine; don't start them in iNiR's session)")
-		return
-	}
-	s.pass("No other Quickshell shells")
-}
-
-func (c *checker) wallpapers(s *step) {
-	pictures := filepath.Join(c.e.Home, "Pictures")
-	if lookPath("xdg-user-dir") != "" {
-		if out, code := stdout(5*time.Second, "xdg-user-dir", "PICTURES"); code == 0 {
-			pictures = strings.TrimRight(out, "\n")
-		}
-	}
-	dir := filepath.Join(pictures, "Wallpapers")
-	if c.e.RuntimeDir == "" && c.repoRoot() == "" {
-		c.runtimeOr(s, "Wallpaper health")
-		return
-	}
-	if !isDir(dir) {
-		s.pass("Wallpapers (dir not created yet)")
-		return
-	}
-	broken := 0
-	for _, f := range images(dir) {
-		if !nonEmpty(f) {
-			broken++
-		}
-	}
-	if broken > 0 {
-		s.fixable(fmt.Sprintf("%d corrupt wallpaper(s)", broken), fmt.Sprintf("Repaired %d/%d corrupt wallpaper(s)", broken, broken))
-		return
-	}
-	s.pass("Wallpapers healthy")
-}
 
 // --- 23 -----------------------------------------------------------------------
 
@@ -1655,30 +1537,6 @@ func (c *checker) environment(s *step) {
 }
 
 // --- 24, 25 -------------------------------------------------------------------
-
-func (c *checker) niriConfig(s *step) {
-	if !isFile(filepath.Join(c.e.ConfigHome, "niri", "config.kdl")) {
-		s.pass("Niri config (not installed)")
-		return
-	}
-	if lookPath("niri") == "" {
-		s.pass("Niri config (niri not installed, skipping validation)")
-		return
-	}
-	out, code := run(30*time.Second, "niri", "validate")
-	if code == 0 {
-		s.pass("Niri config valid")
-		return
-	}
-	s.fail("Niri config has errors")
-	var errs []string
-	for _, l := range lines(out) {
-		if strings.Contains(strings.ToLower(l), "error") && len(errs) < 2 {
-			errs = append(errs, l)
-		}
-	}
-	s.hint(strings.Join(errs, "\n"))
-}
 
 func (c *checker) graphics(s *step) {
 	if c.e.OS != "void" {

@@ -149,9 +149,9 @@ func (p *printer) summary(r *Report) {
 	case r.Summary.Fixable > 0:
 		verdict, tone = "", p.theme.Warning
 	case r.Summary.Fixed > 0:
-		verdict = "Fixed it all. Restart the shell to apply: inir restart"
+		verdict = "Fixed it all. If something still looks wrong: inir restart"
 	}
-	if r.Summary.Fixable > 0 {
+	if r.Mode == "check" && r.Summary.Fixable > 0 {
 		verdict = strings.TrimPrefix(verdict+"\nRun inir doctor without --check and it fixes what is marked !.", "\n")
 	}
 	lipgloss.Fprintln(p.w)

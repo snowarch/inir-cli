@@ -14,7 +14,7 @@ import (
 
 // Options for a doctor run.
 type Options struct {
-	Fix    bool      // repair through the bash doctor (`setup doctor --only=N`)
+	Fix    bool      // repair, here or through the bash doctor (`setup doctor --only=N`)
 	Yes    bool      // no questions (setup -y)
 	Only   []int     // steps to run; all when empty
 	Out    io.Writer // where progress and the bash doctor's own output go
@@ -35,14 +35,42 @@ func (o Options) wants(n int) bool {
 	return false
 }
 
-// Run checks every step and, with Fix, hands the failing ones that the bash
-// doctor repairs to it, one at a time and in order, since a repair can change
-// what a later step finds (dependencies first).
+// also are the words people say for a step that its ID and title lack.
+var also = map[string]string{
+	"dependencies": "packages programs missing install", "fonts": "icons emoji glyphs squares text",
+	"user-config": "settings json options", "state-directories": "permissions save disk space cache",
+	"service": "start boot login crash shell", "niri": "compositor umbriel", "polkit": "password sudo authentication",
+	"helpers": "youtube music yt-dlp deno", "theme-colors": "theme material palette matugen",
+	"qt-theming": "qt kde apps dolphin style", "conflicting-services": "notifications dunst mako swaync",
+	"conflicting-shells": "waybar noctalia dms caelestia bars", "wallpapers": "wallpaper background live video picture awww",
+	"niri-config": "keys keybinds binds shortcuts config", "graphics": "gpu opengl vulkan",
+	"session": "sound audio pipewire bluetooth portal screenshare filepicker",
+}
+
+// Find is the steps a word names.
+func Find(word string) []int {
+	word = strings.ToLower(word)
+	var out []int
+	for _, st := range Steps {
+		for _, w := range strings.FieldsFunc(strings.ToLower(st.ID+" "+strings.TrimPrefix(st.Title, "Checking ")+" "+also[st.ID]), func(r rune) bool { return r == ' ' || r == '-' }) {
+			if w == word || len(word) > 3 && strings.HasPrefix(w, word) || len(w) > 3 && strings.TrimSuffix(word, "s") == w {
+				out = append(out, st.N)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// Run checks every step and, with Fix, repairs what it finds, one step at a
+// time and in order, since a repair can change what a later step finds
+// (dependencies first).
 func Run(e *Env, o Options) *Report {
 	if o.Out == nil {
 		o.Out = io.Discard
 	}
-	c := &checker{e: e, jq: lookPath("jq") != "", offline: o.Offline}
+	c := &checker{e: e, jq: lookPath("jq") != "", offline: o.Offline, out: o.Out,
+		asks: !o.Yes && isTerminal(os.Stdin) && isTerminal(os.Stdout)}
 	r := &Report{Schema: 1, Mode: "check", OS: e.OS, Runtime: e.RuntimeDir, Repo: e.RepoRoot}
 	if o.Fix {
 		r.Mode = "fix"
@@ -62,19 +90,17 @@ func Run(e *Env, o Options) *Report {
 		if !o.wants(st.N) {
 			continue
 		}
-		if o.Fix && st.N == 15 && !o.Yes && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+		if o.Fix && st.N == 15 && c.asks {
 			c.rebuildForQt(o.Out)
 		}
-		s := &step{}
 		if pr != nil {
 			pr.spin(st)
 		}
-		st.check(c, s)
+		res := c.look(st)
 		if pr != nil {
 			pr.stop()
 		}
-		res := StepResult{N: st.N, ID: st.ID, Title: st.Title, Status: s.status(), Lines: s.lines, Missing: s.missing}
-		if o.Fix && st.Fixer && (res.Status == StatusFail || res.Status == StatusFixable || res.Status == StatusSkip) {
+		if o.Fix && (res.Status == StatusFixable || res.Status != StatusPass && st.Fixer) {
 			res = c.repair(st, res, o)
 		}
 		if o.Pretty {
@@ -89,35 +115,84 @@ func Run(e *Env, o Options) *Report {
 	return r
 }
 
-// repair runs the bash doctor on one step and takes its verdict; the lines
-// are what Go sees afterwards, with the repairs it made marked fixed.
+// repair hands a step to the bash doctor when it has something of its own there, then does the repairs the check
+// brought; what is left afterwards did not work and is a failure.
 func (c *checker) repair(st Step, before StepResult, o Options) StepResult {
-	status, ok := c.bashStep(st.N, o)
+	var fixed, broken []Line
+	settled := map[string]bool{}
+	now := before
+	status := Status("")
+	if st.Fixer && needsBash(before) {
+		said, ok := c.bashStep(st.N, o)
+		now = c.look(st)
+		if !ok {
+			broken = append(broken, Line{Level: LevelFail, Text: "The bash doctor could not run this step"})
+		}
+		status = said
+		if said == StatusFixed {
+			for _, l := range before.Lines {
+				if l.Level == LevelFixable && l.mend == nil {
+					fixed = append(fixed, Line{Level: LevelFixed, Text: l.Fix})
+					settled[l.Text] = true
+				}
+			}
+		}
+	}
+	mended := false
+	for _, l := range now.Lines {
+		if l.mend == nil {
+			continue
+		}
+		mended = true
+		settled[l.Text] = true
+		if err := l.mend(); err != nil {
+			broken = append(broken, Line{Level: LevelFail, Text: l.Text}, Line{Level: LevelHint, Text: err.Error()})
+		} else {
+			fixed = append(fixed, Line{Level: LevelFixed, Text: l.Fix})
+		}
+	}
+	if mended {
+		now = c.look(st)
+	}
+	lines := append(fixed, broken...)
+	for _, l := range now.Lines {
+		switch {
+		case settled[l.Text], l.Level == LevelPass && len(lines) > 0:
+			continue
+		case l.Level == LevelFixable && status == StatusPass:
+			l = Line{Level: LevelWarn, Text: l.Text}
+		case l.Level == LevelFixable:
+			l = Line{Level: LevelFail, Text: l.Text}
+		}
+		lines = append(lines, l)
+	}
+	now.Lines = lines
+	now.Status = (&step{lines: lines}).status()
+	switch {
+	case now.Status == StatusFail:
+	case status == StatusFail:
+		now.Status = StatusFail
+	case len(fixed) > 0:
+		now.Status = StatusFixed
+	case status == StatusPass || status == StatusFixed:
+		now.Status = status
+	}
+	return now
+}
+
+func needsBash(r StepResult) bool {
+	for _, l := range r.Lines {
+		if l.mend == nil && (l.Level == LevelFixable || l.Level == LevelFail) {
+			return true
+		}
+	}
+	return r.Status == StatusSkip
+}
+
+func (c *checker) look(st Step) StepResult {
 	s := &step{}
 	st.check(c, s)
-	after := StepResult{N: st.N, ID: st.ID, Title: st.Title, Status: s.status(), Lines: s.lines, Missing: s.missing}
-	if !ok {
-		after.Status = StatusFail
-		after.Lines = append(before.Lines, Line{Level: LevelFail, Text: "The bash doctor could not run this step"})
-		return after
-	}
-	after.Status = status
-	if status == StatusFixed {
-		// Like bash: the repairs, then whatever is still worth saying, no pass lines.
-		var out []Line
-		for _, l := range before.Lines {
-			if l.Level == LevelFixable {
-				out = append(out, Line{Level: LevelFixed, Text: l.Fix})
-			}
-		}
-		for _, l := range after.Lines {
-			if l.Level != LevelPass {
-				out = append(out, l)
-			}
-		}
-		after.Lines = out
-	}
-	return after
+	return StepResult{N: st.N, ID: st.ID, Title: st.Title, Status: s.status(), Lines: s.lines, Missing: s.missing}
 }
 
 // bashDoctorTakesSteps is whether the installed setup knows --only and

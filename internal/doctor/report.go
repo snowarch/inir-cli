@@ -16,14 +16,16 @@ const (
 )
 
 // Line is one result. A fixable line says what is wrong; Fix is what the
-// bash doctor prints once it repaired it.
+// report says once it is repaired.
 type Line struct {
 	Level Level  `json:"level"`
 	Text  string `json:"text"`
 	Fix   string `json:"fix,omitempty"`
+
+	mend func() error
 }
 
-// Status of a step. Checking alone gives pass, fail, fixable (the bash doctor
+// Status of a step. Checking alone gives pass, fail, fixable (the doctor
 // repairs it) or skip (finding out would change the system); a run that
 // repairs turns fixable into fixed or fail.
 type Status string

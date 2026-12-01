@@ -11,9 +11,8 @@ import (
 	"github.com/snowarch/inir-cli/internal/ui"
 )
 
-// runDoctor is `inir doctor [--check] [--json] [-y] [--only=N,M]`. It checks
-// in Go and repairs through the bash doctor; --check changes nothing. The
-// launcher keeps --fix-abi, --perf and -c.
+// runDoctor is `inir doctor [--check] [--json] [-y] [--only=N,M] [WHAT...]`.
+// --check changes nothing. The launcher keeps --fix-abi, --perf and -c.
 func runDoctor(args []string) (int, bool) {
 	opt := doctor.Options{Fix: true, Out: os.Stdout, Pretty: true}
 	asJSON := false
@@ -37,9 +36,10 @@ func runDoctor(args []string) (int, bool) {
 				opt.Only = append(opt.Only, n)
 			}
 		case a == "-h" || a == "--help":
-			fmt.Print(`Usage: inir doctor [--check] [--json] [-y] [--offline] [--only=N,M]
+			fmt.Print(`Usage: inir doctor [--check] [--json] [-y] [--offline] [--only=N,M] [WHAT...]
 
-Checks the install and fixes what it can.
+Checks the install and fixes what it can. With words, only what they name:
+inir doctor wallpaper, inir doctor sound.
   --check     only check; change nothing
   --json      print the report as JSON
   -y          no questions
@@ -49,8 +49,18 @@ Checks the install and fixes what it can.
   --perf      snapshot of graphics and media at runtime
 `)
 			return 0, true
+		case !strings.HasPrefix(a, "-"):
+			found := doctor.Find(a)
+			if len(found) == 0 {
+				ui.Log("inir doctor").Error("nothing to check by that name", "name", a)
+				return 2, true
+			}
+			opt.Only = append(opt.Only, found...)
+		case a == "--fix-abi" || a == "--perf" || a == "-c" || strings.HasPrefix(a, "--config"):
+			return 0, false // the launcher's
 		default:
-			return 0, false // --fix-abi, --perf, -c: the launcher's
+			ui.Log("inir doctor").Error("no such option", "option", a, "help", "inir doctor --help")
+			return 2, true
 		}
 	}
 	if asJSON {
