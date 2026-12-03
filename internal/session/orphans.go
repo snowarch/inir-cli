@@ -25,6 +25,8 @@ var (
 	helperPattern = regexp.MustCompile(`keyboard_lock_state_daemon\.py|inir-accel keyboard-lock-daemon|nmcli monitor|^(/[^ ]*/)?swayidle -w|^(/[^ ]*/)?udevadm monitor --udev --subsystem-match=usb/usb_device|^tail -s 2 --pid=[0-9]+ -f /dev/null$`)
 	thumbPattern  = regexp.MustCompile(`scripts/thumbnails/(thumbgen-venv\.sh|thumbgen\.py|generate-thumbnails-magick\.sh)|inir-accel thumbgen`)
 	runitPID      = regexp.MustCompile(`\(pid ([0-9]+)\)`)
+	awwwWatch     = regexp.MustCompile(`^tail -s 2 --pid=([0-9]+) -f /dev/null$`)
+	awwwComm      = regexp.MustCompile(`^\.?awww-daemon`)
 )
 
 // Cleanup removes what a shell that died left: stale entries in Quickshell's runtime index, and the shell's own
@@ -86,6 +88,10 @@ func (o Orphans) Cleanup() {
 }
 
 func (o Orphans) ownedHelper(cmd string) bool {
+	if m := awwwWatch.FindStringSubmatch(cmd); m != nil {
+		watched, _ := strconv.Atoi(m[1])
+		return awwwComm.MatchString(strings.TrimSpace(o.read(watched, "comm")))
+	}
 	for _, r := range o.Roots {
 		if strings.Contains(cmd, r+"/scripts/daemon/keyboard_lock_state_daemon.py") || strings.Contains(cmd, "inir-accel keyboard-lock-daemon") {
 			return true

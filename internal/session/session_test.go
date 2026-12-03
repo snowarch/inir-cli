@@ -85,6 +85,10 @@ func TestCleanupKillsOnlyTheServicesOwn(t *testing.T) {
 	add(9002, "qs", "qs -p /other", "app.slice/foot.scope", 1)                 // another Quickshell: kept
 	add(9003, "swayidle", "swayidle -w timeout", "app.slice/inir.service", 1)  // orphaned helper: killed
 	add(9004, "swayidle", "swayidle -w timeout", "app.slice/session.scope", 1) // the person's: kept
+	add(9005, "awww-daemon", "awww-daemon", "app.slice/inir.service", 1)
+	add(9006, "tail", "tail -s 2 --pid=9005 -f /dev/null", "app.slice/inir.service", 1) // watcher of a dead shell: killed
+	add(9007, "foot", "foot", "app.slice/foot.scope", 1)
+	add(9008, "tail", "tail -s 2 --pid=9007 -f /dev/null", "app.slice/foot.scope", 1) // the person's: kept
 	run := t.TempDir()
 	os.MkdirAll(filepath.Join(run, "quickshell/by-id/dead"), 0o755)
 	os.MkdirAll(filepath.Join(run, "quickshell/by-pid"), 0o755)
@@ -103,8 +107,8 @@ func TestCleanupKillsOnlyTheServicesOwn(t *testing.T) {
 	// no user manager here: the runit rules, where a helper is the shell's only by its path
 	o.Roots = []string{"/shell"}
 	o.Cleanup()
-	if len(killed) != 1 || killed[0] != 9001 {
-		t.Fatalf("killed %v, want the orphaned shell only (runit: swayidle names no shell path)", killed)
+	if len(killed) != 2 || killed[0] != 9001 || killed[1] != 9006 {
+		t.Fatalf("killed %v, want the orphaned shell and the awww watcher (runit: swayidle names no shell path)", killed)
 	}
 	if _, err := os.Lstat(filepath.Join(run, "quickshell/by-id/dead")); err == nil {
 		t.Error("orphaned instance kept")
