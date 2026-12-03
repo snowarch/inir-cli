@@ -110,3 +110,16 @@ func TestCleanupKillsOnlyTheServicesOwn(t *testing.T) {
 		t.Error("orphaned instance kept")
 	}
 }
+
+func TestHelperPatternKnowsTheShellsWatchers(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"tail -s 2 --pid=2489 -f /dev/null":         true,
+		"nmcli monitor":                             true,
+		"tail -f /var/log/pacman.log":               false,
+		"tail -s 2 --pid=2489 -f /dev/null --retry": false,
+	} {
+		if helperPattern.MatchString(cmd) != want {
+			t.Errorf("%q matched %v, want %v", cmd, !want, want)
+		}
+	}
+}

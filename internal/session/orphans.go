@@ -22,7 +22,7 @@ type Orphans struct {
 }
 
 var (
-	helperPattern = regexp.MustCompile(`keyboard_lock_state_daemon\.py|inir-accel keyboard-lock-daemon|nmcli monitor|^(/[^ ]*/)?swayidle -w|^(/[^ ]*/)?udevadm monitor --udev --subsystem-match=usb/usb_device`)
+	helperPattern = regexp.MustCompile(`keyboard_lock_state_daemon\.py|inir-accel keyboard-lock-daemon|nmcli monitor|^(/[^ ]*/)?swayidle -w|^(/[^ ]*/)?udevadm monitor --udev --subsystem-match=usb/usb_device|^tail -s 2 --pid=[0-9]+ -f /dev/null$`)
 	thumbPattern  = regexp.MustCompile(`scripts/thumbnails/(thumbgen-venv\.sh|thumbgen\.py|generate-thumbnails-magick\.sh)|inir-accel thumbgen`)
 	runitPID      = regexp.MustCompile(`\(pid ([0-9]+)\)`)
 )
