@@ -86,8 +86,9 @@ func runSession(args []string) (int, bool) {
 		return 1, true
 	}
 	// Under Umbriel: iNiR's config on the first login, the person's Niri keys on every one; under Rin: iNiR's keys,
-	// rules and colours. Beside the shell, quiet.
-	for _, c := range [][2]string{{"UMBRIEL_SOCKET", "umbriel"}, {"RIN_SOCKET", "rin"}} {
+	// rules and colours; under Hyprland: iNiR's config on the first login, its unchanged files kept current, the
+	// person's Niri keyboard and keys. Beside the shell, quiet.
+	for _, c := range [][2]string{{"UMBRIEL_SOCKET", "umbriel"}, {"RIN_SOCKET", "rin"}, {"HYPRLAND_INSTANCE_SIGNATURE", "hyprland"}} {
 		if e.Get(c[0]) == "" {
 			continue
 		}
