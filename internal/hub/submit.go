@@ -15,20 +15,13 @@ const HubRepo = "snowarch/inir-hub"
 // Submit sends one item of a hub checkout to the official hub as a pull request: it checks the item as CI will,
 // commits it on its own branch, pushes to the person's fork (made if missing) and opens the PR with the reviewer's
 // card as its body. dryRun checks and prints the steps without running any of them.
-func (r *Repo) Submit(dir string, dryRun bool, say func(string)) error {
+func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
 	abs, _ := filepath.Abs(dir)
-	entries := r.Validate([]string{abs})
-	// What CI checks on the item itself (Check): its contracts, and against main its version, its lane and the lines
-	// it adds.
-	r.contracts(abs)
-	if since := r.git("merge-base", "origin/main", "HEAD"); since != "" {
-		r.bumped("origin/main", r.rel(abs))
-		r.itemRules(since, r.rel(abs))
-	}
+	entries := r.Check(base, false)
 	if len(r.Errors) > 0 {
 		return fail(ExitError, "%d error(s): fix them before submitting", len(r.Errors))
 	}
-	if len(entries) != 1 {
+	if len(entries) != 1 || r.rel(entries[0].folder) != r.rel(abs) {
 		return fail(ExitUsage, "inir hub submit ITEM_DIR (one item folder of this hub)")
 	}
 	e := entries[0]
@@ -71,11 +64,16 @@ func (r *Repo) Submit(dir string, dryRun bool, say func(string)) error {
 			return err
 		}
 	}
-	if _, err := run("git", "add", "--", r.rel(abs)); err != nil {
+	paths := []string{r.rel(abs)}
+	docs := "docs/" + e.id
+	if isDir(filepath.Join(r.Root, docs)) || r.git("ls-files", "--", docs) != "" {
+		paths = append(paths, docs)
+	}
+	if _, err := run(append([]string{"git", "add", "-A", "--"}, paths...)...); err != nil {
 		return err
 	}
-	if dryRun || exec.Command("git", "-C", r.Root, "diff", "--cached", "--quiet").Run() != nil {
-		if _, err := run("git", "commit", "-m", fmt.Sprintf("feat(%s): %s %s", e.kind.Name, e.id, version)); err != nil {
+	if dryRun || exec.Command("git", append([]string{"-C", r.Root, "diff", "--cached", "--quiet", "--"}, paths...)...).Run() != nil {
+		if _, err := run(append([]string{"git", "commit", "--only", "-m", fmt.Sprintf("feat(%s): %s %s", e.kind.Name, e.id, version), "--"}, paths...)...); err != nil {
 			return err
 		}
 	}

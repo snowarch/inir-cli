@@ -593,6 +593,8 @@ type Record struct {
 	Installed string   `json:"installed"`
 	Provides  string   `json:"provides,omitempty"`
 	Requires  []string `json:"requires,omitempty"`
+	Authors   []string `json:"authors,omitempty"`
+	Page      string   `json:"page,omitempty"`
 }
 
 func (e *Env) records() map[string]Record {
@@ -729,7 +731,7 @@ func (e *Env) Annotate(items []Item) []Item {
 		items = append(items, Item{"id": id, "kind": r.Kind, "name": name, "summary": "", "description": "",
 			"version": r.Version, "installed": r.Version, "update": false, "news": []any{}, "compatible": true, "conflict": false,
 			"orphan": true, "blocked": "", "installedBlocked": e.pulledFor(r.Source, id, r.Version),
-			"authors": []any{}, "tags": []any{}, "permissions": []any{}, "families": []any{},
+			"authors": r.Authors, "page": r.Page, "tags": []any{}, "permissions": []any{}, "families": []any{},
 			"surfaces": []any{}, "previewUrl": "", "source": r.Source, "provides": r.Provides})
 	}
 	return items
@@ -1103,7 +1105,7 @@ func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 		}
 		after := Record{Kind: kind.Name, Version: str(item, "version"), SHA256: str(item, "sha256"),
 			Source: str(item, "source"), Name: str(item, "name"), Installed: time.Now().Format(time.RFC3339Nano),
-			Provides: str(item, "provides"), Requires: strs(item, "requires")}
+			Provides: str(item, "provides"), Requires: strs(item, "requires"), Authors: strs(item, "authors"), Page: str(item, "page")}
 		at, err := e.place(item, kind, data, records, after)
 		if err != nil {
 			return results, err

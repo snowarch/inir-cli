@@ -231,7 +231,7 @@ func TestHubSourceIdentityAndCorruptRecords(t *testing.T) {
 		writeFixture(t, filepath.Join(src, "index.json"), `{"schema":1,"items":[{"id":"my-panel","kind":"component","version":"1.1.0","provides":"modules/my-panel","package":"unused"}]}`)
 	}
 	writeFixture(t, filepath.Join(e.target("component", id), "file"), "previous")
-	if err := e.saveRecords(map[string]Record{id: {Kind: "component", Version: "1.0.0", Source: second, Provides: "modules/" + id}}); err != nil {
+	if err := e.saveRecords(map[string]Record{id: {Kind: "component", Version: "1.0.0", Source: second, Provides: "modules/" + id, Authors: []string{"alice"}, Page: "https://github.com/alice/hub/tree/main/components/my-panel"}}); err != nil {
 		t.Fatal(err)
 	}
 	e.Sources = []string{first, second}
@@ -244,6 +244,9 @@ func TestHubSourceIdentityAndCorruptRecords(t *testing.T) {
 	items := e.Annotate(raw)
 	if len(items) != 1 || items[0]["orphan"] != true || items[0]["update"] != false {
 		t.Fatalf("removed source was silently substituted: %v", items)
+	}
+	if got, ok := items[0]["authors"].([]string); !ok || len(got) != 1 || got[0] != "alice" || str(items[0], "page") != "https://github.com/alice/hub/tree/main/components/my-panel" {
+		t.Fatalf("installed attribution was lost: %v", items[0])
 	}
 	if _, err := e.Update(nil); err != nil {
 		t.Fatal(err)

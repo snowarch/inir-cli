@@ -48,7 +48,7 @@ In a hub repo:
   stats [--repo OWNER/NAME] [--category SLUG] [--open] [--out FILE]
                                         downloads from the packages release, votes from each item's Discussion in
                                         that category (--open starts the missing ones) into stats.json
-  submit ITEM_DIR [--dry-run]           check an item, commit it on a branch, push to your fork, open the pull request
+  submit ITEM_DIR [--base REF] [--dry-run]  check an item, commit it on a branch, push to your fork, open the pull request
   preview ITEM_DIR --shot SCREENSHOT     1280x800, cropped to fill
   preview ITEM_DIR --wallpaper IMG [--shot PNG] [--side left|right]  a widget on a wallpaper
 
@@ -494,13 +494,14 @@ func runHubRepo(verb string, args []string, asJSON bool) int {
 		fmt.Printf("stats for %d item(s) into %s\n", len(stats), out)
 		return 0
 	case "submit":
+		base := flag("--base", "origin/main")
 		dry := slices.Contains(args, "--dry-run")
 		args = slices.DeleteFunc(args, func(a string) bool { return a == "--dry-run" })
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: inir hub submit ITEM_DIR [--dry-run]")
+			fmt.Fprintln(os.Stderr, "usage: inir hub submit ITEM_DIR [--base REF] [--dry-run]")
 			return 2
 		}
-		err := repo.Submit(args[0], dry, func(line string) { fmt.Println(line) })
+		err := repo.Submit(args[0], base, dry, func(line string) { fmt.Println(line) })
 		repo.Report()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "inir hub: "+err.Error())
