@@ -735,36 +735,6 @@ func (e *Env) Annotate(items []Item) []Item {
 	return items
 }
 
-// ordered puts what an id requires before it when both are asked for in one call: an update installs every plugin a
-// person has at once, in the catalogue's order, and a Design listed before its family was refused (11-04).
-func ordered(ids []string, items []Item) []string {
-	asked := map[string]bool{}
-	for _, id := range ids {
-		asked[id] = true
-	}
-	seen := map[string]bool{}
-	var out []string
-	var visit func(id string)
-	visit = func(id string) {
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		if item, err := find(id, items); err == nil {
-			for _, need := range strs(item, "requires") {
-				if asked[need] {
-					visit(need)
-				}
-			}
-		}
-		out = append(out, id)
-	}
-	for _, id := range ids {
-		visit(id)
-	}
-	return out
-}
-
 func find(id string, items []Item) (Item, error) {
 	for _, item := range items {
 		if str(item, "id") == id {
@@ -1065,14 +1035,16 @@ func (e *Env) writeShellFiles() error {
 
 // builtIn: a plugin the shell carries in its own tree (the families, until they move to the hub).
 func (e *Env) builtIn(id string) bool {
-	manifests, _ := filepath.Glob(filepath.Join(e.Shell, "modules", "*", "plugin.json"))
-	for _, m := range manifests {
-		var v struct{ ID string }
-		if b, err := os.ReadFile(m); err == nil && json.Unmarshal(b, &v) == nil && v.ID == id {
-			return true
-		}
+	if e.Shell == "" || !pluginIDRE.MatchString(id) {
+		return false
 	}
-	return false
+	var v struct{ ID, Kind string }
+	b, err := os.ReadFile(filepath.Join(e.Shell, "modules", id, "plugin.json"))
+	if err != nil || json.Unmarshal(b, &v) != nil || v.ID != id {
+		return false
+	}
+	k, ok := KindOf(v.Kind)
+	return ok && k.Plugin
 }
 
 // Result is what one install, update or remove did.
@@ -1100,27 +1072,14 @@ func (e *Env) Install(ids []string) ([]Result, error) {
 
 func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 	records := e.records()
+	plan, err := e.installPlan(ids, items, records, false)
+	if err != nil {
+		return nil, err
+	}
 	var results []Result
-	for _, id := range ordered(ids, items) {
-		item, err := find(id, items)
-		if err != nil {
-			return results, err
-		}
+	for _, item := range plan {
+		id := str(item, "id")
 		kind, _ := KindOf(str(item, "kind"))
-		switch {
-		case item["orphan"] == true:
-			return results, fail(ExitUnknown, "%s is no longer listed in any hub source; remove it with: inir hub remove %s", id, id)
-		case item["conflict"] == true:
-			at := e.target(kind.Name, id)
-			if kind.Plugin && e.linkTaken(id, str(item, "provides")) {
-				at = filepath.Join(e.Shell, str(item, "provides"))
-			}
-			return results, fail(ExitConflict, "%s already exists and was not installed from the hub; rename or remove it first", at)
-		case item["compatible"] != true:
-			return results, fail(ExitIncompatible, "%s needs iNiR %s (this is %s); run: inir update", str(item, "name"), str(item, "minInir"), e.Version)
-		case str(item, "blocked") != "" && str(item, "installed") != str(item, "version"):
-			return results, fail(ExitPulled, "%s %s was pulled from the hub: %s", str(item, "name"), str(item, "version"), str(item, "blocked"))
-		}
 		from := str(item, "installed")
 		if from != "" && item["update"] != true {
 			// a rollback or a fresh copy of the runtime took the link away; the store still has it
@@ -1137,11 +1096,6 @@ func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 			}
 			results = append(results, Result{ID: id, Kind: kind.Name, Version: from})
 			continue
-		}
-		for _, need := range strs(item, "requires") {
-			if r, ok := records[need]; !(ok && e.present(r.Kind, need)) && !e.builtIn(need) {
-				return results, fail(ExitError, "%s needs %s: inir hub install %s", id, need, need)
-			}
 		}
 		data, err := e.download(item, kind)
 		if err != nil {
@@ -1175,42 +1129,18 @@ func (e *Env) Fetch(ids []string, version string) ([]Result, error) {
 	}
 	raw, _ := e.Catalogue(0)
 	items := e.Annotate(raw)
-	var results []Result
-	seen := map[string]bool{}
-	var get func(id string) error
-	get = func(id string) error {
-		if seen[id] {
-			return nil
-		}
-		seen[id] = true
-		item, err := find(id, items)
-		if err != nil {
-			return err
-		}
-		kind, _ := KindOf(str(item, "kind"))
-		switch {
-		case item["orphan"] == true:
-			return fail(ExitUnknown, "%s is no longer listed in any hub source; remove it with: inir hub remove %s", id, id)
-		case item["compatible"] != true:
-			return fail(ExitIncompatible, "%s needs iNiR %s (this is %s); run: inir update", str(item, "name"), str(item, "minInir"), e.Version)
-		case str(item, "blocked") != "":
-			return fail(ExitPulled, "%s %s was pulled from the hub: %s", str(item, "name"), str(item, "version"), str(item, "blocked"))
-		}
-		for _, need := range strs(item, "requires") {
-			if err := get(need); err != nil {
-				return err
-			}
-		}
-		if _, err := e.download(item, kind); err != nil {
-			return err
-		}
-		results = append(results, Result{ID: id, Kind: kind.Name, Version: str(item, "version")})
-		return nil
+	plan, err := e.installPlan(ids, items, e.records(), true)
+	if err != nil {
+		return nil, err
 	}
-	for _, id := range ids {
-		if err := get(id); err != nil {
+	var results []Result
+	for _, item := range plan {
+		id := str(item, "id")
+		kind, _ := KindOf(str(item, "kind"))
+		if _, err := e.download(item, kind); err != nil {
 			return results, err
 		}
+		results = append(results, Result{ID: id, Kind: kind.Name, Version: str(item, "version")})
 	}
 	return results, nil
 }

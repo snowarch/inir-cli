@@ -8,6 +8,7 @@ import (
 )
 
 func TestInstallTakesWhatEachNeedsFirst(t *testing.T) {
+	e := transactionEnv(t)
 	items := []Item{
 		{"id": "airisu", "kind": "design", "requires": []any{"iris"}},
 		{"id": "ii", "kind": "family"},
@@ -15,16 +16,34 @@ func TestInstallTakesWhatEachNeedsFirst(t *testing.T) {
 		{"id": "loop-a", "kind": "component", "requires": []any{"loop-b"}},
 		{"id": "loop-b", "kind": "component", "requires": []any{"loop-a"}},
 	}
+	for _, item := range items {
+		item["compatible"] = true
+	}
+	writeFixture(t, filepath.Join(e.Shell, "modules", "iris", "plugin.json"), `{"id":"iris","kind":"family"}`)
 	cases := map[string][2][]string{
-		"a Design before its family":   {{"airisu", "ii", "iris"}, {"iris", "airisu", "ii"}},
-		"already in order":             {{"iris", "airisu"}, {"iris", "airisu"}},
-		"a need not asked for":         {{"airisu"}, {"airisu"}},
-		"a cycle keeps every id once":  {{"loop-a", "loop-b"}, {"loop-b", "loop-a"}},
-		"an unknown id stays in place": {{"nope", "airisu", "iris"}, {"nope", "iris", "airisu"}},
+		"a Design before its family": {{"airisu", "ii", "iris"}, {"iris", "airisu", "ii"}},
+		"already in order":           {{"iris", "airisu"}, {"iris", "airisu"}},
+		"a need not asked for":       {{"airisu"}, {"airisu"}},
 	}
 	for name, c := range cases {
-		if got := ordered(c[0], items); !reflect.DeepEqual(got, c[1]) {
+		plan, err := e.installPlan(c[0], items, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, item := range plan {
+			got = append(got, str(item, "id"))
+		}
+		if !reflect.DeepEqual(got, c[1]) {
 			t.Errorf("%s: %v gave %v, want %v", name, c[0], got, c[1])
+		}
+	}
+	for _, fetch := range []bool{false, true} {
+		if _, err := e.installPlan([]string{"loop-a", "loop-b"}, items, nil, fetch); Code(err) != ExitIntegrity {
+			t.Fatalf("cycle accepted: %v", err)
+		}
+		if _, err := e.installPlan([]string{"ii", "nope"}, items, nil, fetch); Code(err) != ExitUnknown {
+			t.Fatalf("unknown accepted: %v", err)
 		}
 	}
 }
@@ -55,5 +74,38 @@ func TestPulledItemsAreRefused(t *testing.T) {
 	}
 	if _, err := e.install([]string{"bad-clock"}, items); Code(err) != ExitPulled {
 		t.Errorf("a pulled item installed: %v", err)
+	}
+}
+
+func TestInstallPlanRejectsInvalidBatchBeforeMutation(t *testing.T) {
+	e := transactionEnv(t)
+	data, hash := packageFixture(t, map[string]string{"plugin.json": `{"id":"my-panel","kind":"component","version":"1.0.0"}`})
+	pkg := filepath.Join(e.Cache, "packages", "my-panel-1.0.0.tar.gz")
+	writeFixture(t, pkg, string(data))
+	good := Item{"id": "my-panel", "kind": "component", "version": "1.0.0", "sha256": hash, "provides": "modules/my-panel", "compatible": true}
+	for _, tc := range []struct {
+		name string
+		bad  Item
+		code int
+	}{
+		{"missing dependency", Item{"requires": []any{"missing-panel"}}, ExitError},
+		{"self dependency", Item{"requires": []any{"bad-panel"}}, ExitIntegrity},
+		{"incompatible", Item{"compatible": false}, ExitIncompatible},
+		{"conflict", Item{"conflict": true}, ExitConflict},
+		{"withdrawn", Item{"blocked": "withdrawn"}, ExitPulled},
+		{"orphan", Item{"orphan": true}, ExitUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := Item{"id": "bad-panel", "kind": "component", "version": "1.0.0", "compatible": true, "provides": "modules/bad-panel"}
+			for k, v := range tc.bad {
+				bad[k] = v
+			}
+			if results, err := e.install([]string{"my-panel", "bad-panel"}, []Item{good, bad}); len(results) != 0 || Code(err) != tc.code {
+				t.Fatalf("invalid batch: %v %v", results, err)
+			}
+			if exists(e.target("component", "my-panel")) || len(e.records()) != 0 || exists(e.transactionPath()) {
+				t.Fatal("preflight modified the installed profile")
+			}
+		})
 	}
 }
