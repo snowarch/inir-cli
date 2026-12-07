@@ -116,7 +116,7 @@ func (r *Repo) Submit(dir string, dryRun bool, say func(string)) error {
 		return err
 	}
 	if !dryRun {
-		say("opened " + url + ": once CI passes, the reviewer merges it or comments what to fix")
+		say("opened " + url + ": Check and the Hub's ownership and review policy determine whether it can merge")
 	}
 	return nil
 }
