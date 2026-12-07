@@ -21,8 +21,8 @@ const hubUsage = `Usage: inir hub <verb> [args] [--json]
   list [--installed|--updates] [--kind KIND]
   search TEXT...
   info ID
-  install ID...
-  update [ID...]                        every update when no id is given
+  install ID... [--accept-reach TOKEN]
+  update [ID...] [--accept-reach TOKEN]  every update when no id is given
   remove ID...
   fetch ID... [--for VERSION]           download into the cache only, checked against that iNiR version
   link DIR...                           link a plugin folder of your own into the shell, to work on it
@@ -53,7 +53,7 @@ In a hub repo:
   preview ITEM_DIR --wallpaper IMG [--shot PNG] [--side left|right]  a widget on a wallpaper
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 a local item of that name exists that the hub did not install,
-4 needs a newer iNiR, 5 network, 6 package failed its checksum, 7 unknown id, 8 pulled from the hub.`
+4 needs a newer iNiR, 5 network, 6 package failed its checksum, 7 unknown id, 8 pulled from the hub, 9 permission review required.`
 
 // runHub is `inir hub`. Open routes through the running shell; refresh, changed and
 // the remaining Hub IPC verbs fall back to the launcher.
@@ -275,6 +275,29 @@ func hubClient(verb string, args []string, asJSON bool) (int, error) {
 		return 0, nil
 	}
 
+	// A review token approves only the exact candidate, never all future reach changes.
+	if verb == "install" || verb == "update" {
+		env.ReachApprovals = map[string]bool{}
+		var ids []string
+		for i := 0; i < len(args); i++ {
+			if args[i] != "--accept-reach" {
+				ids = append(ids, args[i])
+				continue
+			}
+			if i+1 >= len(args) {
+				return 0, usageErr("--accept-reach requires the token from hub info")
+			}
+			i++
+			if len(args[i]) != 64 {
+				return 0, usageErr("invalid permission approval token")
+			}
+			env.ReachApprovals[args[i]] = true
+		}
+		if len(env.ReachApprovals) > 0 && len(ids) == 0 {
+			return 0, usageErr("approve an individual item by id")
+		}
+		args = ids
+	}
 	var results []hub.Result
 	var err error
 	switch {

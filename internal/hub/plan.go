@@ -51,6 +51,12 @@ func (e *Env) installPlan(ids []string, items []Item, records map[string]Record,
 			if why := str(item, "blocked"); why != "" {
 				return fail(ExitPulled, "%s %s was pulled from the hub: %s", id, str(item, "version"), why)
 			}
+			// Check every requested replacement before any package is written, including setup's fetch phase.
+			if recorded && (str(item, "installed") == "" || item["update"] == true) {
+				if err := e.checkReach(item, r); err != nil {
+					return err
+				}
+			}
 			if dependency && !kind.Plugin {
 				return fail(ExitIntegrity, "%s requires %s, which is not a shell plugin", stack[len(stack)-1], id)
 			}

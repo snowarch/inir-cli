@@ -53,6 +53,7 @@ const (
 	ExitIntegrity    = 6 // package failed its checksum or its limits
 	ExitUnknown      = 7
 	ExitPulled       = 8 // the hub pulled this item or version
+	ExitConsent      = 9 // a changed declaration needs explicit approval
 )
 
 type Error struct {
@@ -149,13 +150,14 @@ func validProvides(p string) bool {
 
 // Env is where the hub reads and writes on this machine.
 type Env struct {
-	ConfigHome string // XDG_CONFIG_HOME
-	State      string // installed.json and its lock
-	Cache      string // fetched indexes and packages
-	Plugins    string // installed families, components and Designs
-	Shell      string // the shell's runtime dir (shell.qml), where plugins are linked; "" when none
-	Version    string
-	Sources    []string
+	ConfigHome     string // XDG_CONFIG_HOME
+	State          string // installed.json and its lock
+	Cache          string // fetched indexes and packages
+	Plugins        string // installed families, components and Designs
+	Shell          string // the shell's runtime dir (shell.qml), where plugins are linked; "" when none
+	Version        string
+	Sources        []string
+	ReachApprovals map[string]bool // explicit, candidate-specific approvals for this invocation
 
 	pulled map[string][]Pull // per source, from its index
 }
@@ -595,6 +597,7 @@ type Record struct {
 	Requires  []string `json:"requires,omitempty"`
 	Authors   []string `json:"authors,omitempty"`
 	Page      string   `json:"page,omitempty"`
+	Reach     *Reach   `json:"reach,omitempty"`
 }
 
 func (e *Env) records() map[string]Record {
@@ -694,7 +697,8 @@ func (e *Env) Annotate(items []Item) []Item {
 	for _, item := range items {
 		id, kind := str(item, "id"), str(item, "kind")
 		known[id] = true
-		r, ok := records[id]
+		r, recorded := records[id]
+		ok := recorded
 		if ok && !e.present(r.Kind, id) {
 			ok = false // deleted by hand
 		}
@@ -707,8 +711,15 @@ func (e *Env) Annotate(items []Item) []Item {
 		left := r.Source == Prerelease && !slices.Contains(e.Sources, Prerelease) && str(item, "version") != r.Version
 		item["update"] = ok && (buildinfo.Newer(str(item, "version"), r.Version) || left)
 		item["news"] = []any{}
+		// Never trust status fields supplied by a source.
+		delete(item, "reachReview")
 		if item["update"] == true {
 			item["news"] = changesAfter(item, r.Version)
+		}
+		if recorded && (!ok || item["update"] == true) {
+			if review := reviewReach(item, r); review != nil {
+				item["reachReview"] = review
+			}
 		}
 		item["compatible"] = str(item, "minInir") == "" || !buildinfo.Newer(str(item, "minInir"), current)
 		k, _ := KindOf(kind)
@@ -1105,7 +1116,7 @@ func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 		}
 		after := Record{Kind: kind.Name, Version: str(item, "version"), SHA256: str(item, "sha256"),
 			Source: str(item, "source"), Name: str(item, "name"), Installed: time.Now().Format(time.RFC3339Nano),
-			Provides: str(item, "provides"), Requires: strs(item, "requires"), Authors: strs(item, "authors"), Page: str(item, "page")}
+			Provides: str(item, "provides"), Requires: strs(item, "requires"), Authors: strs(item, "authors"), Page: str(item, "page"), Reach: declaredReach(item)}
 		at, err := e.place(item, kind, data, records, after)
 		if err != nil {
 			return results, err

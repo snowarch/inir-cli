@@ -130,8 +130,8 @@ var Commands = []Command{
 				Values: []string{"widget", "theme", "iris-theme", "webapp", "family", "component", "design"}}}},
 		{Name: "search", Desc: "Search by text"},
 		{Name: "info", Desc: "One item in detail"},
-		{Name: "install", Desc: "Install items"},
-		{Name: "update", Desc: "Update items, or all"},
+		{Name: "install", Desc: "Install items", Flags: []Flag{{Name: "--accept-reach", Desc: "Approve the exact reviewed permission change", Value: "TOKEN"}}},
+		{Name: "update", Desc: "Update items, or all", Flags: []Flag{{Name: "--accept-reach", Desc: "Approve the exact reviewed permission change", Value: "TOKEN"}}},
 		{Name: "remove", Desc: "Remove items"},
 		{Name: "social", Desc: "Publish your votes, reactions and installs"},
 		{Name: "counts", Desc: "What everyone else did with each item, from the relays now", Flags: []Flag{

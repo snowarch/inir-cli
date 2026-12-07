@@ -81,7 +81,7 @@ func TestHubTransactionInstallUpdateRemove(t *testing.T) {
 			hash = "bad"
 		}
 		writeFixture(t, filepath.Join(source, "package.tar.gz"), string(data))
-		b, err := json.Marshal(map[string]any{"schema": 1, "name": "fixture", "items": []Item{{"id": id, "kind": "component", "version": version, "provides": "modules/" + id, "package": "package.tar.gz", "sha256": hash}}})
+		b, err := json.Marshal(map[string]any{"schema": 1, "name": "fixture", "items": []Item{{"id": id, "kind": "component", "version": version, "provides": "modules/" + id, "package": "package.tar.gz", "sha256": hash, "permissions": []any{}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
