@@ -55,8 +55,8 @@ In a hub repo:
 Exit codes: 0 ok, 1 error, 2 usage, 3 a local item of that name exists that the hub did not install,
 4 needs a newer iNiR, 5 network, 6 package failed its checksum, 7 unknown id, 8 pulled from the hub.`
 
-// runHub is `inir hub`. What only talks to the running shell (open, refresh, changed, the hub IPC
-// target) stays with the bash launcher.
+// runHub is `inir hub`. Open routes through the running shell; refresh, changed and
+// the remaining Hub IPC verbs fall back to the launcher.
 func runHub(args []string) (int, bool) {
 	asJSON := slices.Contains(args, "--json")
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--json" })
@@ -117,6 +117,14 @@ func runHub(args []string) (int, bool) {
 		fmt.Println(line)
 		return 0, true
 	case "status", "sources", "sync", "list", "search", "info", "install", "update", "remove", "fetch", "link":
+	case "open":
+		if len(rest) == 0 {
+			return callTarget([]string{"settingsNav", "open", "hub"})
+		}
+		if len(rest) == 1 {
+			return callTarget([]string{"settingsNav", "openHubItem", rest[0]})
+		}
+		return 0, false
 	default:
 		return 0, false
 	}

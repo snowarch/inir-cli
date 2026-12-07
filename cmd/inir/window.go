@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"github.com/snowarch/inir-cli/internal/session"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -70,12 +72,29 @@ func runWindow(word string, args []string) (int, bool) {
 		return 0, false
 	}
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		lock.Close()
 		fmt.Fprintf(os.Stderr, "%s launch already in progress\n", entry)
 		return 0, true
 	}
+	defer lock.Close()
 	display := session.NewEnv(env).Get("WAYLAND_DISPLAY")
 	if open := shell.DisplayInstances(qml, display); len(open) > 0 {
 		if !toggle {
+			if id := os.Getenv("QS_SETTINGS_HUB_ITEM"); entry == "settings.qml" && id != "" {
+				if len(open) != 1 {
+					fmt.Fprintln(os.Stderr, "Multiple Settings windows; cannot route Hub item")
+					return 1, true
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, exe, "ipc", "--pid", fmt.Sprint(open[0]), "call", "settingsWindow", "openHubItem", id)
+				cmd.Env = env
+				cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+				if err := cmd.Run(); err != nil {
+					fmt.Fprintf(os.Stderr, "Could not open Hub item in Settings: %v\n", err)
+					return 1, true
+				}
+			}
 			return 0, true
 		}
 		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
@@ -100,7 +119,7 @@ func runWindow(word string, args []string) (int, bool) {
 			keep = append(keep, kv)
 		}
 	}
-	// The page and section a caller asks Settings to open on.
+	// The page, section and Hub item a caller asks Settings to open on.
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "QS_SETTINGS_") {
 			keep = append(keep, kv)
