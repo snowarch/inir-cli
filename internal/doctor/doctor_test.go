@@ -119,7 +119,7 @@ func TestStateDirectoriesAndManifest(t *testing.T) {
 	os.MkdirAll(filepath.Join(e.CacheHome, "quickshell"), 0o755)
 	want(t, "dirs there", checkStep(c, 8), StatusPass)
 	want(t, "manifest missing", checkStep(c, 10), StatusFixable)
-	write(t, filepath.Join(e.RuntimeDir, ".inir-manifest"), "", 0o644)
+	write(t, filepath.Join(e.RuntimeDir, ".inir-manifest"), "shell.qml:\n", 0o644)
 	want(t, "manifest there", checkStep(c, 10), StatusPass)
 }
 

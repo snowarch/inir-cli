@@ -40,7 +40,7 @@ var Steps = []Step{
 	{7, "user-config", "Checking user config", false, (*checker).userConfig},
 	{8, "state-directories", "Checking state directories", false, (*checker).stateDirectories},
 	{9, "version-tracking", "Checking version tracking", false, (*checker).versionTracking},
-	{10, "manifest", "Checking file manifest", true, (*checker).manifest},
+	{10, "manifest", "Checking file manifest", false, (*checker).manifest},
 	{11, "service", "Checking user service", true, (*checker).service},
 	{12, "niri", "Checking the compositor", false, (*checker).niriRunning},
 	{13, "helpers", "Checking helpers", true, (*checker).helpers},
@@ -777,22 +777,6 @@ func (c *checker) desktopIntegrationStale() bool {
 // --- 7, 8 ---------------------------------------------------------------------
 
 // --- 9, 10 --------------------------------------------------------------------
-
-func (c *checker) manifest(s *step) {
-	target, ok := c.runtimeOr(s, "File manifest")
-	if !ok {
-		return
-	}
-	if c.e.Version().UpdateStrategy() == "package-manager" {
-		s.pass("File manifest not required for externally managed install")
-		return
-	}
-	if isFile(filepath.Join(c.e.ConfDir, "installed_true")) && !isFile(filepath.Join(target, ".inir-manifest")) {
-		s.fixable("File manifest missing", "Created file manifest")
-		return
-	}
-	s.pass("File manifest OK")
-}
 
 // --- 12 -----------------------------------------------------------------------
 
