@@ -24,6 +24,7 @@ type System struct {
 	Sudo     bool   // sudo works without asking right now
 	Umbriel  bool   // Umbriel, the other compositor iNiR runs on, is installed
 	Jay      bool
+	Hyprland bool
 	// Others are other shells installed here: they stay unless the person asks
 	// to remove them; Replace are Quickshell builds setup swaps for the stable one.
 	Others, Replace []string
@@ -64,6 +65,8 @@ func Detect(confDir string) System {
 	s.Umbriel = err == nil
 	_, err = exec.LookPath("jay")
 	s.Jay = err == nil
+	_, err = exec.LookPath("Hyprland")
+	s.Hyprland = err == nil
 	if s.OS == "arch" {
 		s.Others = pacmanInstalled(otherShells...)
 		s.Replace = pacmanInstalled("quickshell-git", "quickshell-bin")

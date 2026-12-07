@@ -398,7 +398,7 @@ func TestCompositorChoiceReadsThePick(t *testing.T) {
 	if got := CompositorChoice(dir); got != "" {
 		t.Fatalf("no file: %q", got)
 	}
-	for in, want := range map[string]string{"niri\n": "niri", "both": "both", "jay\n": "jay", "kde\n": ""} {
+	for in, want := range map[string]string{"niri\n": "niri", "both": "both", "jay\n": "jay", "hyprland\n": "hyprland", "kde\n": ""} {
 		os.WriteFile(filepath.Join(dir, "compositor"), []byte(in), 0o644)
 		if got := CompositorChoice(dir); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)

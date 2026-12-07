@@ -265,7 +265,7 @@ func (c *checker) serviceSyncChanges(asset, target string) bool {
 // none is. Mirrors compositor_units in scripts/lib/compositor.sh.
 func compositorUnits(confDir, configHome string) []string {
 	units := []string{"niri.service", "umbriel.service"}
-	if choice := CompositorChoice(confDir); choice == "niri" || choice == "jay" {
+	if choice := CompositorChoice(confDir); choice == "niri" || choice == "jay" || choice == "hyprland" {
 		units = units[:1]
 	}
 	if _, code := run(5*time.Second, "systemctl", "--user", "cat", "rin-session.target"); code == 0 {
@@ -310,7 +310,7 @@ func CompositorChoice(confDir string) string {
 		return ""
 	}
 	switch v := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0]); v {
-	case "niri", "umbriel", "both", "jay":
+	case "niri", "umbriel", "both", "jay", "hyprland":
 		return v
 	}
 	return ""

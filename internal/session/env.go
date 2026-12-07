@@ -73,6 +73,7 @@ func (e Env) home(key, dir string) string {
 // binary and launcher the shell calls, Qt paths, the compositor's app environment, memory and driver tuning, the
 // platform theme, and what the user manager and Niri publish.
 func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
+	sessionEnvironment(e, sd)
 	gpuPolicy(e)
 	e["INIR_CLI"] = cli
 	if l := filepath.Join(configDir, "scripts", "inir"); executable(l) {
@@ -105,12 +106,25 @@ func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
 		}
 		e["XDG_DATA_DIRS"] = dirs
 	}
-	sessionEnvironment(e, sd)
 	if desktopIs(e, "jay") {
 		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
-	} else if socket, display, ok := sd.NiriSockets(e); ok {
-		e["NIRI_SOCKET"] = socket
-		e["WAYLAND_DISPLAY"] = display
+		if display := JayDisplay(e); display != "" {
+			e["WAYLAND_DISPLAY"] = display
+		}
+	} else if desktopIs(e, "hyprland") {
+		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET")
+	} else if desktopIs(e, "umbriel") {
+		e.Unset("NIRI_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+	} else if desktopIs(e, "rin") {
+		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+	} else if desktopIs(e, "niri") || !foreignCompositor(e) {
+		if desktopIs(e, "niri") {
+			e.Unset("UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+		}
+		if socket, display, ok := sd.NiriSockets(e); ok {
+			e["NIRI_SOCKET"] = socket
+			e["WAYLAND_DISPLAY"] = display
+		}
 	}
 	e.setIfEmpty("ELECTRON_OZONE_PLATFORM_HINT", "auto")
 }
@@ -233,7 +247,7 @@ func desktopIs(e Env, name string) bool {
 }
 
 func niriAppEnvironment(e Env) {
-	if e["UMBRIEL_SOCKET"] != "" || desktopIs(e, "jay") {
+	if foreignCompositor(e) {
 		return
 	}
 	dir := filepath.Join(e.home("XDG_CONFIG_HOME", ".config"), "niri")
@@ -261,6 +275,33 @@ func niriAppEnvironment(e Env) {
 			}
 		}
 	}
+}
+
+func foreignCompositor(e Env) bool {
+	if desktopIs(e, "niri") {
+		return false
+	}
+	for _, name := range []string{"jay", "hyprland", "umbriel", "rin"} {
+		if desktopIs(e, name) {
+			return true
+		}
+	}
+	return e["UMBRIEL_SOCKET"] != "" || e["RIN_SOCKET"] != "" || e["HYPRLAND_INSTANCE_SIGNATURE"] != ""
+}
+
+func JayDisplay(e Env) string {
+	if !desktopIs(e, "jay") || e["WAYLAND_DISPLAY"] == "" {
+		return ""
+	}
+	display := strings.TrimSuffix(e["WAYLAND_DISPLAY"], ".jay") + ".jay"
+	socket := display
+	if !filepath.IsAbs(socket) {
+		socket = filepath.Join(runtimeDirOf(e), socket)
+	}
+	if !isSocket(socket) {
+		return ""
+	}
+	return display
 }
 
 // mesaGlthread turns Mesa's GL worker thread off for the shell (~50 MB across its windows, nothing gained behind
@@ -336,7 +377,7 @@ func sessionEnvironment(e Env, sd *Systemd) {
 	if len(sys) == 0 {
 		return
 	}
-	for _, k := range []string{"WAYLAND_DISPLAY", "NIRI_SOCKET", "UMBRIEL_SOCKET", "DISPLAY", "XDG_SESSION_TYPE",
+	for _, k := range []string{"WAYLAND_DISPLAY", "NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "DISPLAY", "XDG_SESSION_TYPE",
 		"XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "XCURSOR_THEME", "XCURSOR_SIZE", "LANG",
 		"LC_ALL", "XDG_MENU_PREFIX", "ELECTRON_OZONE_PLATFORM_HINT", "QT_STYLE_OVERRIDE", "GDK_BACKEND"} {
 		if v := sys[k]; e[k] == "" && v != "" {

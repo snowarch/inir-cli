@@ -820,7 +820,16 @@ func (c *checker) manifest(s *step) {
 // --- 12 -----------------------------------------------------------------------
 
 func (c *checker) niriRunning(s *step) {
-	if slices.Contains(strings.Split(strings.ToLower(c.e.Getenv("XDG_CURRENT_DESKTOP")), ":"), "jay") {
+	desktops := strings.Split(strings.ToLower(c.e.Getenv("XDG_CURRENT_DESKTOP")), ":")
+	if !slices.Contains(desktops, "jay") && (slices.Contains(desktops, "hyprland") || (c.e.Getenv("XDG_CURRENT_DESKTOP") == "" && c.e.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "")) {
+		if _, code := run(5*time.Second, "hyprctl", "-j", "monitors"); code == 0 {
+			s.pass("Hyprland compositor running")
+		} else {
+			s.fail("Hyprland session detected but its compositor did not respond")
+		}
+		return
+	}
+	if slices.Contains(desktops, "jay") {
 		if _, code := run(5*time.Second, "jay", "pid"); code == 0 {
 			s.pass("Jay compositor running")
 		} else {
@@ -858,7 +867,7 @@ func (c *checker) niriRunning(s *step) {
 	if sock := c.e.Getenv("NIRI_SOCKET"); sock != "" && isSocket(sock) {
 		s.pass("Niri compositor running")
 	} else {
-		s.fail("Neither Niri nor Umbriel detected (run inside a Niri or Umbriel session)")
+		s.fail("No supported compositor session detected (Niri, Umbriel, Hyprland or Jay)")
 	}
 }
 

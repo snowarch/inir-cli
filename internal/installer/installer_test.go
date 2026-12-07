@@ -202,7 +202,7 @@ func TestRenderNotes(t *testing.T) {
 }
 
 func TestCompositorPickReachesSetup(t *testing.T) {
-	for pick, want := range map[string]string{"both": "--compositor=both", "niri": "--compositor=niri", "jay": "--compositor=jay"} {
+	for pick, want := range map[string]string{"both": "--compositor=both", "niri": "--compositor=niri", "jay": "--compositor=jay", "hyprland": "--compositor=hyprland"} {
 		args, _ := Choices{Compositor: pick}.Flags(nil)
 		if !slices.Contains(args, want) {
 			t.Errorf("pick %q: args %v lack %s", pick, args, want)

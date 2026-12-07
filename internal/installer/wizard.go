@@ -165,7 +165,7 @@ func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*h
 		),
 	}
 	// With Umbriel absent and no way for setup to install it, there is nothing to pick: Review says why.
-	if c.askCompositor && (s.Umbriel || umbrielInstallable(s.OS, s.Release) || s.Jay || s.OS == "arch") {
+	if c.askCompositor && (s.Umbriel || umbrielInstallable(s.OS, s.Release) || s.Jay || s.Hyprland || s.OS == "arch") {
 		niri := huh.NewOption("Niri  "+faint(t, "add Umbriel any time"), "")
 		if s.Umbriel {
 			niri = huh.NewOption("Niri only  "+faint(t, "Umbriel stays exactly as it is"), "niri")
@@ -186,6 +186,13 @@ func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*h
 				line = "sets up the installed Jay; existing config is kept"
 			}
 			options = append(options, huh.NewOption("Niri and Jay  "+faint(t, line), "jay"))
+		}
+		if s.Hyprland || s.OS == "arch" {
+			line := "experimental; installs Hyprland 0.55 or newer"
+			if s.Hyprland {
+				line = "experimental; existing custom config is kept"
+			}
+			options = append(options, huh.NewOption("Niri and Hyprland  "+faint(t, line), "hyprland"))
 		}
 		if c.Compositor == "" && s.Umbriel {
 			c.Compositor = "niri"
@@ -241,6 +248,10 @@ func Review(s System, pk Packages, c Choices) string {
 		line("Swaps %s for the stable Quickshell", strings.Join(s.Replace, ", "))
 	}
 	switch {
+	case c.Compositor == "hyprland" && s.Hyprland:
+		line("Sets up Hyprland 0.55 or newer; existing custom configuration is kept")
+	case c.Compositor == "hyprland":
+		line("Installs Hyprland from the distribution and sets up its native session")
 	case c.Compositor == "jay" && s.Jay:
 		line("Sets up Jay; existing Jay configuration is kept")
 	case c.Compositor == "jay":

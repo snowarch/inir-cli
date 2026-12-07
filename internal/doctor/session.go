@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -458,7 +459,16 @@ func (c *checker) bluetooth(s *step) {
 
 // compositorUp is a session the shell could run in.
 func (c *checker) compositorUp() bool {
-	for _, k := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET"} {
+	desktops := strings.Split(strings.ToLower(c.e.Getenv("XDG_CURRENT_DESKTOP")), ":")
+	if slices.Contains(desktops, "jay") {
+		_, code := run(5*time.Second, "jay", "pid")
+		return code == 0
+	}
+	if slices.Contains(desktops, "hyprland") || (c.e.Getenv("XDG_CURRENT_DESKTOP") == "" && c.e.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "") {
+		_, code := run(5*time.Second, "hyprctl", "-j", "monitors")
+		return code == 0
+	}
+	for _, k := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET"} {
 		if p := c.e.Getenv(k); p != "" && isSocket(p) {
 			return true
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/snowarch/inir-cli/internal/cli"
 	"github.com/snowarch/inir-cli/internal/installer"
 	"github.com/snowarch/inir-cli/internal/ipc"
+	"github.com/snowarch/inir-cli/internal/session"
 	"github.com/snowarch/inir-cli/internal/shell"
 )
 
@@ -172,6 +173,7 @@ func callTarget(args []string) (int, bool) {
 		return 0, false
 	}
 	cmd := exec.Command(qs, append([]string{"-p", dir, "ipc", "call", target.Name}, args[1:]...)...)
+	cmd.Env = shellIPCEnv()
 	var stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -222,7 +224,17 @@ func shellCall(target string, args ...string) bool {
 	if err != nil {
 		return false
 	}
-	return exec.Command(qs, append([]string{"-p", dir, "ipc", "call", target}, args...)...).Run() == nil
+	cmd := exec.Command(qs, append([]string{"-p", dir, "ipc", "call", target}, args...)...)
+	cmd.Env = shellIPCEnv()
+	return cmd.Run() == nil
+}
+
+func shellIPCEnv() []string {
+	e := session.NewEnv(os.Environ())
+	if display := session.JayDisplay(e); display != "" {
+		e["WAYLAND_DISPLAY"] = display
+	}
+	return e.List()
 }
 
 // delegate replaces this process with the shell's bash launcher.

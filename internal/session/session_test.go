@@ -1,6 +1,7 @@
 package session
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -74,6 +75,68 @@ func TestPrepareJayKeepsItsPrivilegedDisplay(t *testing.T) {
 	}
 	if e.Get("QT_QPA_PLATFORM") == "wrong" {
 		t.Error("Niri configuration leaked into Jay")
+	}
+}
+
+func TestPrepareUsesSelectedCompositor(t *testing.T) {
+	for _, tc := range []struct{ desktop, key, value string }{
+		{"Hyprland", "HYPRLAND_INSTANCE_SIGNATURE", "hypr-instance"},
+		{"umbriel", "UMBRIEL_SOCKET", "/umbriel.sock"},
+		{"rin", "RIN_SOCKET", "/rin.sock"},
+	} {
+		t.Run(tc.desktop, func(t *testing.T) {
+			home := t.TempDir()
+			root = t.TempDir()
+			defer func() { root = "" }()
+			niri := filepath.Join(home, ".config/niri")
+			if err := os.MkdirAll(niri, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(niri, "config.kdl"), []byte("environment {\n QT_QPA_PLATFORM \"wrong\"\n}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			e := Env{"HOME": home, "XDG_RUNTIME_DIR": home, "XDG_CURRENT_DESKTOP": tc.desktop, "WAYLAND_DISPLAY": "wayland-2"}
+			sys := map[string]string{"NIRI_SOCKET": "/stale/niri.sock", "UMBRIEL_SOCKET": "/stale/umbriel.sock", "RIN_SOCKET": "/stale/rin.sock", "HYPRLAND_INSTANCE_SIGNATURE": "stale-hypr"}
+			sys[tc.key] = tc.value
+			Prepare(e, "/nonexistent/qs", home, "/bin/inir", "/l/inir", &Systemd{probed: true, env: sys})
+			if e.Get("WAYLAND_DISPLAY") != "wayland-2" || e.Get(tc.key) != tc.value {
+				t.Fatalf("wrong session: %v", e)
+			}
+			for _, key := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
+				if key != tc.key && e.Has(key) {
+					t.Errorf("stale %s reached %s", key, tc.desktop)
+				}
+			}
+			if e.Get("QT_QPA_PLATFORM") == "wrong" {
+				t.Error("Niri app configuration leaked")
+			}
+		})
+	}
+}
+
+func TestJayDisplayUsesOnlyItsOwnSocket(t *testing.T) {
+	dir := t.TempDir()
+	priv, err := net.Listen("unix", filepath.Join(dir, "wayland-1.jay"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer priv.Close()
+	e := Env{"XDG_RUNTIME_DIR": dir, "XDG_CURRENT_DESKTOP": "Jay", "WAYLAND_DISPLAY": "wayland-1"}
+	if JayDisplay(e) != "wayland-1.jay" {
+		t.Fatal("missing privileged display")
+	}
+	e["WAYLAND_DISPLAY"] = "wayland-1.jay"
+	if JayDisplay(e) != "wayland-1.jay" {
+		t.Fatal("double suffix")
+	}
+	e["WAYLAND_DISPLAY"] = "wayland-2"
+	if JayDisplay(e) != "" {
+		t.Fatal("selected another session's display")
+	}
+	e["WAYLAND_DISPLAY"] = "wayland-1"
+	e["XDG_CURRENT_DESKTOP"] = "Hyprland"
+	if JayDisplay(e) != "" {
+		t.Fatal("Jay display selected outside Jay")
 	}
 }
 

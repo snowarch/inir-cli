@@ -188,7 +188,7 @@ func Summary(t ui.Theme, m *Progress, logPath string) int {
 // login screen lists them.
 func loginSessions() string {
 	var names []string
-	for _, c := range []struct{ name, file string }{{"Niri", "niri.desktop"}, {"Umbriel", "umbriel.desktop"}, {"Jay", "jay.desktop"}} {
+	for _, c := range []struct{ name, file string }{{"Niri", "niri.desktop"}, {"Umbriel", "umbriel.desktop"}, {"Hyprland", "hyprland.desktop"}, {"Jay", "jay.desktop"}} {
 		if _, err := os.Stat("/usr/share/wayland-sessions/" + c.file); err == nil {
 			names = append(names, c.name)
 		}
