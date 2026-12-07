@@ -32,6 +32,8 @@ type Env struct {
 	RuntimeDir                                                string // get_runtime_shell_dir, "" if none
 	OS                                                        string // OS_GROUP_ID
 	Getenv                                                    func(string) string
+	processGetenv                                             func(string) string // not inherited from the user manager
+	resolved                                                  session.Env
 }
 
 // NewEnv resolves the environment like setup does when `inir doctor` runs it.
@@ -41,7 +43,7 @@ func NewEnv() *Env {
 		runtimeHome = "/run/user/" + strconv.Itoa(os.Getuid())
 	}
 	resolved := session.Resolve(session.NewEnv(os.Environ()), session.NewSystemd(runtimeHome))
-	e := &Env{Getenv: func(k string) string {
+	e := &Env{processGetenv: os.Getenv, resolved: resolved, Getenv: func(k string) string {
 		if v := os.Getenv(k); v != "" {
 			return v
 		}
@@ -71,9 +73,23 @@ func NewEnv() *Env {
 }
 
 func (e *Env) compositorEnv() session.Env {
+	return e.compositorEnvFrom(e.Getenv)
+}
+
+// Use the process's own identity to distinguish a nested compositor from the
+// user manager's session, whose values may be stale and need repair.
+func (e *Env) processCompositorEnv() session.Env {
+	get := e.processGetenv
+	if get == nil {
+		get = e.Getenv
+	}
+	return e.compositorEnvFrom(get)
+}
+
+func (e *Env) compositorEnvFrom(get func(string) string) session.Env {
 	env := session.NewEnv(os.Environ())
 	for _, key := range []string{"WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "RIN_SOCKET"} {
-		env[key] = e.Getenv(key)
+		env[key] = get(key)
 	}
 	env["XDG_RUNTIME_DIR"] = e.RuntimeHome
 	env["HOME"] = e.Home

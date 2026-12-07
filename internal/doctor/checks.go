@@ -42,7 +42,7 @@ var Steps = []Step{
 	{9, "version-tracking", "Checking version tracking", false, (*checker).versionTracking},
 	{10, "manifest", "Checking file manifest", true, (*checker).manifest},
 	{11, "service", "Checking user service", true, (*checker).service},
-	{12, "niri", "Checking the compositor", true, (*checker).niriRunning},
+	{12, "niri", "Checking the compositor", false, (*checker).niriRunning},
 	{13, "helpers", "Checking helpers", true, (*checker).helpers},
 	{14, "stale-quickshell", "Checking stale local quickshell", false, (*checker).staleQuickshell},
 	{15, "qt-abi", "Checking Quickshell/Qt ABI", true, (*checker).qtABI},
@@ -797,28 +797,63 @@ func (c *checker) manifest(s *step) {
 // --- 12 -----------------------------------------------------------------------
 
 func (c *checker) niriRunning(s *step) {
-	e := c.e.compositorEnv()
+	// Resolve afresh on each diagnosis, including the check after a repair.
+	// The manager's old environment is not evidence of the current display.
+	raw := c.e.processCompositorEnv()
+	if raw.Get("RIN_SOCKET") != "" && session.Compositor(raw) == "" {
+		s.fail("No supported compositor session detected")
+		return
+	}
+	sd := session.NewSystemd(c.e.RuntimeHome)
+	e := session.Resolve(session.NewEnv(raw.List()), sd)
 	name := session.Compositor(e)
-	if (name == "niri" && e.Get("NIRI_SOCKET") == "") || (name == "" && e.Get("XDG_CURRENT_DESKTOP") == "" && e.Get("WAYLAND_DISPLAY") == "") {
-		if c.systemd() {
-			if _, code := run(5*time.Second, "systemctl", "--user", "is-active", "--quiet", "niri.service"); code == 0 {
-				sock, wayland, ok := c.niriServiceEnvironment()
-				if !ok {
-					s.fail("niri.service is running but its session sockets could not be verified")
+	if name == "niri" || (name == "" && e.Get("XDG_CURRENT_DESKTOP") == "" &&
+		raw.Get("DISPLAY") == "" && raw.Get("RIN_SOCKET") == "") {
+		if sock, display, ok := sd.NiriSockets(e); ok {
+			if (raw.Get("WAYLAND_DISPLAY") == "" || raw.Get("WAYLAND_DISPLAY") == display) &&
+				(raw.Get("NIRI_SOCKET") == "" || raw.Get("NIRI_SOCKET") == sock) {
+				e["NIRI_SOCKET"], e["WAYLAND_DISPLAY"], e["XDG_CURRENT_DESKTOP"] = sock, display, "niri"
+				if err := session.Probe(e); err != nil {
+					s.fail("Niri session detected but its native IPC did not respond")
+					s.hint(err.Error())
 					return
 				}
-				env, _ := stdout(5*time.Second, "systemctl", "--user", "show-environment")
-				if e.Get("WAYLAND_DISPLAY") != "" && e.Get("WAYLAND_DISPLAY") != wayland {
-					s.fail("Niri session socket does not belong to the current display")
+				if manager := sd.Environment(); manager["NIRI_SOCKET"] != sock || manager["WAYLAND_DISPLAY"] != display {
+					s.mend("Niri session environment is missing from the user manager", "Repaired Niri session environment in the user manager", func() error {
+						// Never publish a socket of a different service process if
+						// Niri restarted after Doctor diagnosed the issue.
+						current := session.NewSystemd(c.e.RuntimeHome)
+						gotSock, gotDisplay, ok := current.NiriSockets(e)
+						if !ok || gotSock != sock || gotDisplay != display {
+							return fmt.Errorf("Niri service sockets changed meanwhile")
+						}
+						if err := session.Probe(e); err != nil {
+							return err
+						}
+						if manager := current.Environment(); manager["NIRI_SOCKET"] == sock && manager["WAYLAND_DISPLAY"] == display {
+							return nil
+						}
+						return userctl("set-environment", "NIRI_SOCKET="+sock, "WAYLAND_DISPLAY="+display)
+					})
 					return
 				}
-				if envValue(env, "NIRI_SOCKET") != sock || envValue(env, "WAYLAND_DISPLAY") != wayland {
-					s.fixable("Niri session environment is missing from the user manager", "Repaired Niri session environment in the user manager")
-					return
+				// Refresh the in-process snapshot for the remaining Doctor steps.
+				if c.e.resolved != nil {
+					c.e.resolved["NIRI_SOCKET"], c.e.resolved["WAYLAND_DISPLAY"], c.e.resolved["XDG_CURRENT_DESKTOP"] = sock, display, "niri"
 				}
-				e["NIRI_SOCKET"], e["WAYLAND_DISPLAY"], e["XDG_CURRENT_DESKTOP"] = sock, wayland, "niri"
-				name = "niri"
+				s.pass("Niri compositor running")
+				return
 			}
+			// An explicit different session (for example a nested Niri)
+			// must be probed on its own socket, not imported into systemd.
+			if e.Get("NIRI_SOCKET") == "" || e.Get("NIRI_SOCKET") == sock {
+				s.fail("Niri session socket does not belong to the current display")
+				return
+			}
+		} else if (raw.Get("NIRI_SOCKET") == "" || e.Get("NIRI_SOCKET") == "") &&
+			sd.Show("niri.service", "ActiveState")["ActiveState"] == "active" {
+			s.fail("niri.service is running but its session sockets could not be verified")
+			return
 		}
 	}
 	label := map[string]string{"jay": "Jay", "niri": "Niri", "hyprland": "Hyprland", "umbriel": "Umbriel"}[name]
@@ -835,31 +870,6 @@ func (c *checker) niriRunning(s *step) {
 	if name == "jay" && session.JayDisplay(e) == "" {
 		s.fail("Jay privileged Wayland socket is missing; iNiR needs it for shell protocols")
 	}
-}
-
-// niriServiceEnvironment is inir_resolve_niri_service_environment
-// (scripts/lib/niri-session-env.sh): the one niri socket of niri.service's
-// main process and the Wayland display next to it.
-func (c *checker) niriServiceEnvironment() (string, string, bool) {
-	pid, _ := stdout(5*time.Second, "systemctl", "--user", "show", "-p", "MainPID", "--value", "niri.service")
-	pid = strings.TrimSpace(pid)
-	if !regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(pid) {
-		return "", "", false
-	}
-	matches, _ := filepath.Glob(filepath.Join(c.e.RuntimeHome, "niri.*."+pid+".sock"))
-	found, sock, wayland := 0, "", ""
-	for _, m := range matches {
-		if !isSocket(m) {
-			continue
-		}
-		display := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(m), "niri."), "."+pid+".sock")
-		if !strings.HasPrefix(display, "wayland-") || !isSocket(filepath.Join(c.e.RuntimeHome, display)) {
-			continue
-		}
-		sock, wayland = m, display
-		found++
-	}
-	return sock, wayland, found == 1
 }
 
 func envValue(env, key string) string {
