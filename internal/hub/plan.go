@@ -42,6 +42,9 @@ func (e *Env) installPlan(ids []string, items []Item, records map[string]Record,
 			if item["orphan"] == true {
 				return fail(ExitUnknown, "%s is no longer listed in any hub source; its installed copy was preserved", id)
 			}
+			if item["sourceOffline"] == true {
+				return fail(ExitNetwork, "%s: its source could not be refreshed; the installed copy was preserved", id)
+			}
 			if !fetch && item["conflict"] == true {
 				return fail(ExitConflict, "%s conflicts with a local item; iNiR leaves it alone", id)
 			}
@@ -52,7 +55,10 @@ func (e *Env) installPlan(ids []string, items []Item, records map[string]Record,
 				return fail(ExitPulled, "%s %s was pulled from the hub: %s", id, str(item, "version"), why)
 			}
 			// Check every requested replacement before any package is written, including setup's fetch phase.
-			if recorded && (str(item, "installed") == "" || item["update"] == true) {
+			if !recorded && len(e.ReachApprovals) > 0 {
+				return fail(ExitConsent, "%s: the installed record changed; refresh before approving again", id)
+			}
+			if recorded && (str(item, "installed") == "" || item["update"] == true || len(e.ReachApprovals) > 0) {
 				if err := e.checkReach(item, r); err != nil {
 					return err
 				}

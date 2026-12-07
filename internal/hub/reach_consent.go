@@ -90,7 +90,7 @@ func reviewReach(item Item, installed Record) *ReachReview {
 	}
 	next := declaredReach(item)
 	if next == nil {
-		return &ReachReview{Reason: "unknown-candidate"}
+		return &ReachReview{Reason: "unknown-candidate", Permissions: []string{}, Hosts: []string{}}
 	}
 	before := installed.Reach
 	if before == nil {
@@ -131,6 +131,9 @@ func reviewReach(item Item, installed Record) *ReachReview {
 
 func (e *Env) checkReach(item Item, installed Record) error {
 	review := reviewReach(item, installed)
+	if review == nil && len(e.ReachApprovals) > 0 {
+		return fail(ExitConsent, "%s: the reviewed candidate changed; refresh before approving again", str(item, "id"))
+	}
 	if review == nil || (review.Token != "" && e.ReachApprovals[review.Token]) {
 		return nil
 	}

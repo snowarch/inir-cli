@@ -377,6 +377,7 @@ type cacheFile struct {
 	Fetched int64           `json:"fetched"`
 	URL     string          `json:"url"`
 	Index   json.RawMessage `json:"index"`
+	Error   string          `json:"error,omitempty"`
 }
 
 func parseIndex(data []byte) (*index, bool) {
@@ -467,6 +468,10 @@ func (e *Env) syncSource(source string) Source {
 	state.Error = err.Error()
 	if c, idx := e.readCache(source); c != nil {
 		state.Fetched, state.Count, state.Name = c.Fetched, len(idx.Items), idx.Name
+		c.Error = state.Error
+		if payload, err := json.Marshal(c); err == nil {
+			_ = writeAtomic(e.cachePath(source), payload)
+		}
 	}
 	return state
 }
@@ -504,22 +509,26 @@ func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 	records := e.records()
 	seen := map[string]int{}
 	var states []Source
+	officialOffline := false
 	now := time.Now().Unix()
 	for _, source := range e.Sources {
 		c, idx := e.readCache(source)
 		var state Source
-		if maxAge != Cached && (c == nil || time.Duration(now-c.Fetched)*time.Second > maxAge) {
+		if maxAge != Cached && (maxAge == 0 || c == nil || time.Duration(now-c.Fetched)*time.Second > maxAge) {
 			state = e.syncSource(source)
 			c, idx = e.readCache(source)
 		} else {
 			state = Source{Source: source, URL: toURL(source)}
 			if c != nil {
-				state.Fetched, state.Name, state.Count = c.Fetched, idx.Name, len(idx.Items)
+				state.Fetched, state.Name, state.Count, state.Error = c.Fetched, idx.Name, len(idx.Items), c.Error
 			} else {
 				state.Error = "not fetched yet"
 			}
 		}
 		states = append(states, state)
+		if source == Official {
+			officialOffline = state.Error != ""
+		}
 		if c == nil {
 			continue
 		}
@@ -556,6 +565,7 @@ func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 			}
 			item["source"] = source
 			item["sourceName"] = state.Name
+			item["sourceOffline"] = state.Error != "" || (source == Prerelease && officialOffline)
 			item["blocked"] = e.pulledFor(source, id, str(raw, "version"))
 			item["packageUrl"] = join(c.URL, str(raw, "package"))
 			if d := str(raw, "download"); strings.HasPrefix(d, "https://") {
@@ -739,11 +749,15 @@ func (e *Env) Annotate(items []Item) []Item {
 		if name == "" {
 			name = id
 		}
+		provides := r.Provides
+		if k, ok := KindOf(r.Kind); ok && k.Plugin && provides == "" {
+			provides = "modules/" + id
+		}
 		items = append(items, Item{"id": id, "kind": r.Kind, "name": name, "summary": "", "description": "",
 			"version": r.Version, "installed": r.Version, "update": false, "news": []any{}, "compatible": true, "conflict": false,
 			"orphan": true, "blocked": "", "installedBlocked": e.pulledFor(r.Source, id, r.Version),
 			"authors": r.Authors, "page": r.Page, "tags": []any{}, "permissions": []any{}, "families": []any{},
-			"surfaces": []any{}, "previewUrl": "", "source": r.Source, "provides": r.Provides})
+			"surfaces": []any{}, "previewUrl": "", "source": r.Source, "provides": provides})
 	}
 	return items
 }
@@ -1204,14 +1218,27 @@ func (e *Env) Update(ids []string) ([]Result, error) {
 	defer unlock()
 	raw, _ := e.Catalogue(0)
 	items := e.Annotate(raw)
+	var held []string
 	if len(ids) == 0 {
 		for _, item := range items {
 			if item["update"] == true && item["compatible"] == true && item["conflict"] != true && str(item, "blocked") == "" {
+				if item["reachReview"] != nil || item["sourceOffline"] == true {
+					held = append(held, str(item, "id"))
+					continue
+				}
 				ids = append(ids, str(item, "id"))
 			}
 		}
 	}
-	return e.install(ids, items)
+	results, err := e.install(ids, items)
+	if err != nil {
+		return results, err
+	}
+	if len(held) > 0 {
+		slices.Sort(held)
+		return results, fail(ExitConsent, "%d item(s) updated; held for permission review or unavailable source: %s. See inir hub info ID.", len(results), strings.Join(held, ", "))
+	}
+	return results, nil
 }
 
 // Remove removes what the hub installed; your own items are never touched.

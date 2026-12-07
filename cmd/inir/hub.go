@@ -293,7 +293,7 @@ func hubClient(verb string, args []string, asJSON bool) (int, error) {
 			}
 			env.ReachApprovals[args[i]] = true
 		}
-		if len(env.ReachApprovals) > 0 && len(ids) == 0 {
+		if len(env.ReachApprovals) > 0 && (len(ids) != 1 || len(env.ReachApprovals) != 1) {
 			return 0, usageErr("approve an individual item by id")
 		}
 		args = ids
