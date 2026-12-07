@@ -217,3 +217,22 @@ func TestHelperPatternKnowsTheShellsWatchers(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveCompositorIsolation(t *testing.T) {
+	sd := &Systemd{probed: true, env: map[string]string{"XDG_CURRENT_DESKTOP": "jay", "WAYLAND_DISPLAY": "wayland-1"}}
+	for _, tc := range []struct {
+		env  Env
+		want string
+	}{
+		{Env{}, "jay"},
+		{Env{"XDG_CURRENT_DESKTOP": "Hyprland", "WAYLAND_DISPLAY": "wayland-2", "NIRI_SOCKET": "stale"}, "hyprland"},
+		{Env{"XDG_CURRENT_DESKTOP": "Umbriel", "NIRI_SOCKET": "stale"}, "umbriel"},
+		{Env{"XDG_CURRENT_DESKTOP": "niri", "UMBRIEL_SOCKET": "stale"}, "niri"},
+		{Env{"XDG_CURRENT_DESKTOP": "KDE", "NIRI_SOCKET": "stale"}, ""},
+		{Env{"WAYLAND_DISPLAY": "wayland-2"}, ""},
+	} {
+		if got := Compositor(Resolve(tc.env, sd)); got != tc.want {
+			t.Errorf("%v: got %q want %q", tc.env, got, tc.want)
+		}
+	}
+}

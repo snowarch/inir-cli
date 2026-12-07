@@ -153,7 +153,7 @@ func callTarget(args []string) (int, bool) {
 	if args[0] == "lock" && args[1] == "prepareSleep" {
 		return 0, false
 	}
-	dir, ok := runningShell()
+	dir, pid, ok := windowShell("")
 	if !ok {
 		return 0, false
 	}
@@ -168,11 +168,11 @@ func callTarget(args []string) (int, bool) {
 	if _, ok := target.Function(args[1]); !ok {
 		return 0, false
 	}
-	qs, err := quickshell()
-	if err != nil {
+	qs, ok := shell.Exe(fmt.Sprint(pid))
+	if !ok {
 		return 0, false
 	}
-	cmd := exec.Command(qs, append([]string{"-p", dir, "ipc", "call", target.Name}, args[1:]...)...)
+	cmd := exec.Command(qs, append([]string{"ipc", "--pid", fmt.Sprint(pid), "call", target.Name}, args[1:]...)...)
 	cmd.Env = shellIPCEnv()
 	var stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, &stderr
@@ -186,52 +186,34 @@ func callTarget(args []string) (int, bool) {
 }
 
 func runningShell() (string, bool) {
-	for _, dir := range shell.ConfigDirs() {
-		if real, ok := shell.Installed(dir); ok && shell.Running(real) {
-			return real, true
-		}
-	}
-	return "", false
-}
-
-// quickshell is the executable of the running inir shell (Quickshell or qs-rs), so calls
-// reach it with its own runtime; with no shell running, the one the launcher starts
-// (scripts/inir find_qs): INIR_QS_BIN, qs-rs where setup puts it, then the installed qs.
-func quickshell() (string, error) {
-	if exe, ok := shell.RunningExe(); ok {
-		return exe, nil
-	}
-	data := os.Getenv("XDG_DATA_HOME")
-	if data == "" {
-		data = filepath.Join(os.Getenv("HOME"), ".local", "share")
-	}
-	for _, p := range []string{os.Getenv("INIR_QS_BIN"), filepath.Join(data, "inir", "runtime", "current", "bin", "qs"), "/usr/bin/qs"} {
-		if st, err := os.Stat(p); p != "" && err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
-			return p, nil
-		}
-	}
-	return exec.LookPath("qs")
+	dir, _, ok := windowShell("")
+	return dir, ok
 }
 
 // shellCall makes one IPC call on the running shell; false when none runs or
 // the call fails.
 func shellCall(target string, args ...string) bool {
-	dir, ok := runningShell()
+	_, pid, ok := windowShell("")
 	if !ok {
 		return false
 	}
-	qs, err := quickshell()
-	if err != nil {
+	qs, ok := shell.Exe(fmt.Sprint(pid))
+	if !ok {
 		return false
 	}
-	cmd := exec.Command(qs, append([]string{"-p", dir, "ipc", "call", target}, args...)...)
+	cmd := exec.Command(qs, append([]string{"ipc", "--pid", fmt.Sprint(pid), "call", target}, args...)...)
 	cmd.Env = shellIPCEnv()
 	return cmd.Run() == nil
 }
 
 func shellIPCEnv() []string {
 	e := session.NewEnv(os.Environ())
-	if display := session.JayDisplay(e); display != "" {
+	run := e.Get("XDG_RUNTIME_DIR")
+	if run == "" {
+		run = fmt.Sprintf("/run/user/%d", os.Getuid())
+	}
+	e = session.Resolve(e, session.NewSystemd(run))
+	if display := session.ShellDisplay(e); display != "" {
 		e["WAYLAND_DISPLAY"] = display
 	}
 	return e.List()

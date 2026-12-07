@@ -121,7 +121,7 @@ func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
 		if desktopIs(e, "niri") {
 			e.Unset("UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
 		}
-		if socket, display, ok := sd.NiriSockets(e); ok {
+		if socket, display, ok := sd.NiriSockets(e); ok && (e.Get("WAYLAND_DISPLAY") == "" || e.Get("WAYLAND_DISPLAY") == display) && (e.Get("NIRI_SOCKET") == "" || e.Get("NIRI_SOCKET") == socket) {
 			e["NIRI_SOCKET"] = socket
 			e["WAYLAND_DISPLAY"] = display
 		}
@@ -302,6 +302,46 @@ func JayDisplay(e Env) string {
 		return ""
 	}
 	return display
+}
+
+func Compositor(e Env) string {
+	for _, desktop := range strings.Split(strings.ToLower(e.Get("XDG_CURRENT_DESKTOP")), ":") {
+		switch desktop {
+		case "niri", "umbriel", "hyprland", "jay":
+			return desktop
+		}
+	}
+	if e.Get("XDG_CURRENT_DESKTOP") != "" {
+		return ""
+	}
+	for _, pair := range [][2]string{{"UMBRIEL_SOCKET", "umbriel"}, {"NIRI_SOCKET", "niri"}, {"HYPRLAND_INSTANCE_SIGNATURE", "hyprland"}} {
+		if e.Get(pair[0]) != "" {
+			return pair[1]
+		}
+	}
+	return ""
+}
+
+func Resolve(e Env, sd *Systemd) Env {
+	if e.Get("WAYLAND_DISPLAY") == "" && e.Get("DISPLAY") == "" && e.Get("XDG_CURRENT_DESKTOP") == "" && Compositor(e) == "" {
+		sessionEnvironment(e, sd)
+	} else if e.Get("WAYLAND_DISPLAY") != "" {
+		name := Compositor(e)
+		if name == "" || (name == "hyprland" && e.Get("HYPRLAND_INSTANCE_SIGNATURE") == "") || (name == "niri" && e.Get("NIRI_SOCKET") == "") || (name == "umbriel" && e.Get("UMBRIEL_SOCKET") == "") {
+			sys := sd.Environment()
+			if sys["WAYLAND_DISPLAY"] == e.Get("WAYLAND_DISPLAY") && (e.Get("XDG_CURRENT_DESKTOP") == "" || strings.EqualFold(sys["XDG_CURRENT_DESKTOP"], e.Get("XDG_CURRENT_DESKTOP"))) {
+				sessionEnvironment(e, sd)
+			}
+		}
+	}
+	return e
+}
+
+func ShellDisplay(e Env) string {
+	if Compositor(e) == "jay" {
+		return JayDisplay(e)
+	}
+	return e.Get("WAYLAND_DISPLAY")
 }
 
 // mesaGlthread turns Mesa's GL worker thread off for the shell (~50 MB across its windows, nothing gained behind

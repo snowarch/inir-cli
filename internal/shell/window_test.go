@@ -113,3 +113,16 @@ func TestEnvironReadsTheStartEnvironment(t *testing.T) {
 		t.Fatalf("got %q", env)
 	}
 }
+
+func TestDisplayInstancesDoesNotCrossSessions(t *testing.T) {
+	byPid := layout(t, "/shell/shell.qml")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1.jay")
+	pid := fakeQS(t)
+	link(t, filepath.Join(filepath.Dir(byPid), "by-id", "abc"), filepath.Join(byPid, strconv.Itoa(pid)))
+	if got := DisplayInstances("/shell/shell.qml", "wayland-1.jay"); len(got) != 1 || got[0] != pid {
+		t.Fatalf("got %v", got)
+	}
+	if got := DisplayInstances("/shell/shell.qml", "wayland-1"); len(got) != 0 {
+		t.Fatalf("cross-session match: %v", got)
+	}
+}

@@ -3,6 +3,7 @@ package doctor
 import (
 	"bytes"
 	"fmt"
+	"github.com/snowarch/inir-cli/internal/session"
 	"io"
 	"io/fs"
 	"os"
@@ -53,7 +54,7 @@ var Steps = []Step{
 	{21, "conflicting-shells", "Checking other shells", false, (*checker).conflictingShells},
 	{22, "wallpapers", "Checking wallpapers", false, (*checker).wallpapers},
 	{23, "environment", "Checking environment variables", true, (*checker).environment},
-	{24, "niri-config", "Checking Niri config", false, (*checker).niriConfig},
+	{24, "niri-config", "Checking compositor config", false, (*checker).niriConfig},
 	{25, "graphics", "Checking graphics renderer", false, (*checker).graphics},
 	{26, "session", "Checking session services", false, (*checker).session},
 }
@@ -820,54 +821,43 @@ func (c *checker) manifest(s *step) {
 // --- 12 -----------------------------------------------------------------------
 
 func (c *checker) niriRunning(s *step) {
-	desktops := strings.Split(strings.ToLower(c.e.Getenv("XDG_CURRENT_DESKTOP")), ":")
-	if !slices.Contains(desktops, "jay") && (slices.Contains(desktops, "hyprland") || (c.e.Getenv("XDG_CURRENT_DESKTOP") == "" && c.e.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "")) {
-		if _, code := run(5*time.Second, "hyprctl", "-j", "monitors"); code == 0 {
-			s.pass("Hyprland compositor running")
-		} else {
-			s.fail("Hyprland session detected but its compositor did not respond")
-		}
-		return
-	}
-	if slices.Contains(desktops, "jay") {
-		if _, code := run(5*time.Second, "jay", "pid"); code == 0 {
-			s.pass("Jay compositor running")
-		} else {
-			s.fail("Jay session detected but its compositor did not respond")
-		}
-		return
-	}
-	// Umbriel is the other compositor iNiR runs on.
-	if sock := c.e.Getenv("UMBRIEL_SOCKET"); sock != "" && isSocket(sock) {
-		s.pass("Umbriel compositor running")
-		return
-	}
-	if c.systemd() {
-		if _, code := run(5*time.Second, "systemctl", "--user", "is-active", "--quiet", "umbriel.service"); code == 0 {
-			s.pass("Umbriel compositor running")
-			return
-		}
-	}
-	if c.systemd() {
-		if _, code := run(5*time.Second, "systemctl", "--user", "is-active", "--quiet", "niri.service"); code == 0 {
-			sock, wayland, ok := c.niriServiceEnvironment()
-			if !ok {
-				s.fail("niri.service is running but its session sockets could not be verified")
-				return
+	e := c.e.compositorEnv()
+	name := session.Compositor(e)
+	if (name == "niri" && e.Get("NIRI_SOCKET") == "") || (name == "" && e.Get("XDG_CURRENT_DESKTOP") == "" && e.Get("WAYLAND_DISPLAY") == "") {
+		if c.systemd() {
+			if _, code := run(5*time.Second, "systemctl", "--user", "is-active", "--quiet", "niri.service"); code == 0 {
+				sock, wayland, ok := c.niriServiceEnvironment()
+				if !ok {
+					s.fail("niri.service is running but its session sockets could not be verified")
+					return
+				}
+				env, _ := stdout(5*time.Second, "systemctl", "--user", "show-environment")
+				if e.Get("WAYLAND_DISPLAY") != "" && e.Get("WAYLAND_DISPLAY") != wayland {
+					s.fail("Niri session socket does not belong to the current display")
+					return
+				}
+				if envValue(env, "NIRI_SOCKET") != sock || envValue(env, "WAYLAND_DISPLAY") != wayland {
+					s.fixable("Niri session environment is missing from the user manager", "Repaired Niri session environment in the user manager")
+					return
+				}
+				e["NIRI_SOCKET"], e["WAYLAND_DISPLAY"], e["XDG_CURRENT_DESKTOP"] = sock, wayland, "niri"
+				name = "niri"
 			}
-			env, _ := stdout(5*time.Second, "systemctl", "--user", "show-environment")
-			if envValue(env, "NIRI_SOCKET") != sock || envValue(env, "WAYLAND_DISPLAY") != wayland {
-				s.fixable("Niri session environment is missing from the user manager", "Repaired Niri session environment in the user manager")
-				return
-			}
-			s.pass("Niri compositor running")
-			return
 		}
 	}
-	if sock := c.e.Getenv("NIRI_SOCKET"); sock != "" && isSocket(sock) {
-		s.pass("Niri compositor running")
-	} else {
+	label := map[string]string{"jay": "Jay", "niri": "Niri", "hyprland": "Hyprland", "umbriel": "Umbriel"}[name]
+	if label == "" {
 		s.fail("No supported compositor session detected (Niri, Umbriel, Hyprland or Jay)")
+		return
+	}
+	if err := session.Probe(e); err != nil {
+		s.fail(label + " session detected but its native IPC did not respond")
+		s.hint(err.Error())
+		return
+	}
+	s.pass(label + " compositor running")
+	if name == "jay" && session.JayDisplay(e) == "" {
+		s.fail("Jay privileged Wayland socket is missing; iNiR needs it for shell protocols")
 	}
 }
 
@@ -1216,9 +1206,16 @@ func (c *checker) quickshellLoads(s *step) {
 	if qs == "" {
 		qs = "qs"
 	}
-	out, _ := stdout(10*time.Second, qs, "-p", target, "list")
+	e := c.e.compositorEnv()
+	if display := session.ShellDisplay(e); display != "" {
+		e["WAYLAND_DISPLAY"] = display
+	} else if session.Compositor(e) == "jay" {
+		s.fail("Jay privileged Wayland socket is missing")
+		return
+	}
+	out, code := runEnv(10*time.Second, e.List(), qs, "-p", target, "list")
 	out = strings.TrimSpace(out)
-	if out != "" && !strings.HasPrefix(out, "No running instances") {
+	if code == 0 && out != "" && !strings.Contains(out, "No running instances") {
 		s.pass("Quickshell running")
 		return
 	}

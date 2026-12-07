@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/snowarch/inir-cli/internal/doctor"
+	"github.com/snowarch/inir-cli/internal/session"
 	"github.com/snowarch/inir-cli/internal/ui"
 )
 
@@ -175,7 +176,7 @@ func Summary(t ui.Theme, m *Progress, logPath string) int {
 		b.WriteString(muted.Render("Then pick "+loginSessions()+" at the login screen.") + "\n")
 	default:
 		b.WriteString(bold.Render("iNiR is installed.") + " " + muted.Render("Took "+Duration(m.Elapsed)+".") + "\n")
-		if os.Getenv("NIRI_SOCKET") != "" || os.Getenv("UMBRIEL_SOCKET") != "" {
+		if session.Probe(session.NewEnv(os.Environ())) == nil {
 			b.WriteString(muted.Render("The shell is already running on the new files.") + "\n")
 		} else {
 			b.WriteString(muted.Render("Log out and pick "+loginSessions()+" at the login screen.") + "\n")

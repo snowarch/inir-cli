@@ -46,6 +46,23 @@ func Instances(path string) []int {
 	return pids
 }
 
+func DisplayInstances(path, display string) []int {
+	var found []int
+	for _, pid := range Instances(path) {
+		env, err := Environ(pid)
+		if err != nil {
+			continue
+		}
+		for _, value := range env {
+			if value == "WAYLAND_DISPLAY="+display {
+				found = append(found, pid)
+				break
+			}
+		}
+	}
+	return found
+}
+
 // Environ is the environment a process started with.
 func Environ(pid int) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))

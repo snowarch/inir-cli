@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"bytes"
+	"github.com/snowarch/inir-cli/internal/session"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -158,7 +159,11 @@ func (c *checker) service(s *step) {
 			})
 		}
 	}
-	if len(expected) == 0 {
+	if session.Compositor(c.e.compositorEnv()) == "jay" {
+		if active == "active" {
+			s.pass("iNiR user service is active; Jay uses compositor startup wiring")
+		}
+	} else if len(expected) == 0 {
 		s.warn("No supported compositor service detected for enablement wiring")
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/snowarch/inir-cli/internal/session"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,7 +73,8 @@ func runWindow(word string, args []string) (int, bool) {
 		fmt.Fprintf(os.Stderr, "%s launch already in progress\n", entry)
 		return 0, true
 	}
-	if open := shell.Instances(qml); len(open) > 0 {
+	display := session.NewEnv(env).Get("WAYLAND_DISPLAY")
+	if open := shell.DisplayInstances(qml, display); len(open) > 0 {
 		if !toggle {
 			return 0, true
 		}
@@ -80,10 +82,10 @@ func runWindow(word string, args []string) (int, bool) {
 			for _, p := range open {
 				syscall.Kill(p, sig)
 			}
-			for poll := 0; poll < 60 && len(shell.Instances(qml)) > 0; poll++ {
+			for poll := 0; poll < 60 && len(shell.DisplayInstances(qml, display)) > 0; poll++ {
 				time.Sleep(100 * time.Millisecond)
 			}
-			if len(shell.Instances(qml)) == 0 {
+			if len(shell.DisplayInstances(qml, display)) == 0 {
 				return 0, true
 			}
 		}
@@ -116,6 +118,11 @@ func runWindow(word string, args []string) (int, bool) {
 // names, else the launcher's own shell (a shell's buttons call its scripts/inir), else the first installed one that
 // runs.
 func windowShell(config string) (string, int, bool) {
+	ctx := session.NewEnv(shellIPCEnv())
+	display := session.ShellDisplay(ctx)
+	if display == "" {
+		return "", 0, false
+	}
 	var dirs []string
 	if config == "" {
 		config = os.Getenv("INIR_RUNTIME_DIR")
@@ -137,7 +144,7 @@ func windowShell(config string) (string, int, bool) {
 		if !ok {
 			continue
 		}
-		if pids := shell.Instances(filepath.Join(real, "shell.qml")); len(pids) > 0 {
+		if pids := shell.DisplayInstances(filepath.Join(real, "shell.qml"), display); len(pids) == 1 {
 			return real, pids[0], true
 		}
 	}

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/snowarch/inir-cli/internal/session"
 )
 
 // Env is what the bash doctor reads from its environment and the install:
@@ -34,7 +36,17 @@ type Env struct {
 
 // NewEnv resolves the environment like setup does when `inir doctor` runs it.
 func NewEnv() *Env {
-	e := &Env{Getenv: os.Getenv}
+	runtimeHome := os.Getenv("XDG_RUNTIME_DIR")
+	if runtimeHome == "" {
+		runtimeHome = "/run/user/" + strconv.Itoa(os.Getuid())
+	}
+	resolved := session.Resolve(session.NewEnv(os.Environ()), session.NewSystemd(runtimeHome))
+	e := &Env{Getenv: func(k string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return resolved.Get(k)
+	}}
 	e.Home = os.Getenv("HOME")
 	e.ConfigHome = e.envOr("XDG_CONFIG_HOME", filepath.Join(e.Home, ".config"))
 	e.StateHome = e.envOr("XDG_STATE_HOME", filepath.Join(e.Home, ".local", "state"))
@@ -56,6 +68,16 @@ func NewEnv() *Env {
 	e.RepoRoot = e.bootstrapRepoRoot(e.SetupDir)
 	e.OS = DetectOS()
 	return e
+}
+
+func (e *Env) compositorEnv() session.Env {
+	env := session.NewEnv(os.Environ())
+	for _, key := range []string{"WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "RIN_SOCKET"} {
+		env[key] = e.Getenv(key)
+	}
+	env["XDG_RUNTIME_DIR"] = e.RuntimeHome
+	env["HOME"] = e.Home
+	return env
 }
 
 func (e *Env) envOr(key, fallback string) string {

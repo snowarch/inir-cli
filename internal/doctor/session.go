@@ -2,11 +2,12 @@ package doctor
 
 import (
 	"fmt"
+	"github.com/BurntSushi/toml"
+	"github.com/snowarch/inir-cli/internal/session"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -265,6 +266,55 @@ func describe(ps []process) []string {
 var niriInclude = regexp.MustCompile(`(?m)^\s*include\s+(?:optional=\S+\s+)?"([^"]+)"`)
 
 func (c *checker) niriConfig(s *step) {
+	e := c.e.compositorEnv()
+	switch session.Compositor(e) {
+	case "jay":
+		path, code := runEnv(5*time.Second, e.List(), "jay", "config", "path")
+		if code != 0 {
+			s.fail("Could not locate Jay config")
+			return
+		}
+		path = strings.TrimSpace(path)
+		if !isFile(path) {
+			s.warn("Jay is using its built-in configuration")
+			return
+		}
+		var cfg map[string]any
+		if _, err := toml.DecodeFile(path, &cfg); err != nil {
+			s.fail("Jay config TOML is invalid")
+			s.hint(err.Error())
+			return
+		}
+		s.pass("Jay config TOML syntax valid")
+		s.hint("Jay has no standalone schema validator; use its native log for config diagnostics")
+		return
+	case "umbriel":
+		path := filepath.Join(c.e.ConfigHome, "umbriel", "config.toml")
+		if !isFile(path) {
+			s.warn("Umbriel config not installed; using compositor defaults")
+			return
+		}
+		if out, code := runEnv(10*time.Second, e.List(), "umbriel", "config", "validate", "-c", path); code != 0 {
+			s.fail("Umbriel config has errors")
+			s.hint(strings.TrimSpace(out))
+		} else {
+			s.pass("Umbriel config valid")
+		}
+		return
+	case "hyprland":
+		out, code := runEnv(5*time.Second, e.List(), "hyprctl", "configerrors")
+		if code != 0 {
+			s.fail("Could not query Hyprland config errors")
+			return
+		}
+		if strings.TrimSpace(out) != "" {
+			s.fail("Hyprland config has errors")
+			s.hint(strings.TrimSpace(out))
+		} else {
+			s.pass("Hyprland reports no config errors")
+		}
+		return
+	}
 	root := filepath.Join(c.e.ConfigHome, "niri")
 	main := filepath.Join(root, "config.kdl")
 	if !isFile(main) {
@@ -459,21 +509,8 @@ func (c *checker) bluetooth(s *step) {
 
 // compositorUp is a session the shell could run in.
 func (c *checker) compositorUp() bool {
-	desktops := strings.Split(strings.ToLower(c.e.Getenv("XDG_CURRENT_DESKTOP")), ":")
-	if slices.Contains(desktops, "jay") {
-		_, code := run(5*time.Second, "jay", "pid")
-		return code == 0
-	}
-	if slices.Contains(desktops, "hyprland") || (c.e.Getenv("XDG_CURRENT_DESKTOP") == "" && c.e.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "") {
-		_, code := run(5*time.Second, "hyprctl", "-j", "monitors")
-		return code == 0
-	}
-	for _, k := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET"} {
-		if p := c.e.Getenv(k); p != "" && isSocket(p) {
-			return true
-		}
-	}
-	return false
+	e := c.e.compositorEnv()
+	return session.Probe(e) == nil && (session.Compositor(e) != "jay" || session.JayDisplay(e) != "")
 }
 
 // shellInstances counts the shells running from the installed folder.

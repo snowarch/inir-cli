@@ -39,7 +39,7 @@ func (o Options) wants(n int) bool {
 var also = map[string]string{
 	"dependencies": "packages programs missing install", "fonts": "icons emoji glyphs squares text",
 	"user-config": "settings json options", "state-directories": "permissions save disk space cache",
-	"service": "start boot login crash shell", "niri": "compositor umbriel", "polkit": "password sudo authentication",
+	"service": "start boot login crash shell", "niri": "compositor umbriel hyprland jay", "polkit": "password sudo authentication",
 	"helpers": "youtube music yt-dlp deno", "theme-colors": "theme material palette matugen",
 	"qt-theming": "qt kde apps dolphin style", "conflicting-services": "notifications dunst mako swaync",
 	"conflicting-shells": "waybar noctalia dms caelestia bars", "wallpapers": "wallpaper background live video picture awww",
