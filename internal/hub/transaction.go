@@ -114,7 +114,7 @@ func (e *Env) validateTransaction(t transaction) error {
 		return fail(ExitIntegrity, "Hub pending transaction has invalid records; preserved for recovery")
 	}
 	for _, r := range []*Record{t.Before, t.After} {
-		if r != nil && (r.Kind != t.Kind || !semverRE.MatchString(r.Version)) {
+		if r != nil && (r.Kind != t.Kind || !semverRE.MatchString(r.Version) || !validEpoch(t.ID, r.Kind, r.Version, r.VersionEpoch) || (r.VersionEpoch != 0 && !officialSource(r.Source))) {
 			return fail(ExitIntegrity, "Hub pending transaction has invalid identity; preserved for recovery")
 		}
 	}

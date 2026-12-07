@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/snowarch/inir-cli/internal/buildinfo"
 )
 
 // Check is what a pull request to a hub must pass, the same in CI and on the author's machine before it is sent
@@ -213,11 +211,14 @@ func (r *Repo) bumped(base, item string, development bool) {
 	if old == "" {
 		return // new item
 	}
-	var was, now struct{ Version string }
+	var was, now struct {
+		Version      string
+		VersionEpoch int
+	}
 	json.Unmarshal([]byte(old), &was)
 	b, _ := os.ReadFile(filepath.Join(r.Root, item, "hub.json"))
 	json.Unmarshal(b, &now)
-	if semverRE.MatchString(was.Version) && semverRE.MatchString(now.Version) && !buildinfo.Newer(now.Version, was.Version) && !(development && now.Version == was.Version) {
+	if semverRE.MatchString(was.Version) && semverRE.MatchString(now.Version) && (!newerRelease(now.Version, now.VersionEpoch, was.Version, was.VersionEpoch) || now.Version == was.Version) && !(development && now.Version == was.Version && now.VersionEpoch == was.VersionEpoch) {
 		r.errorf(filepath.Join(r.Root, item, "hub.json"), `files changed: raise "version" past %s (and the same in the native file) so installed copies update`, was.Version)
 	}
 }

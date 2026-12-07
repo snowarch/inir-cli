@@ -67,6 +67,22 @@ func TestTheBaseBranchPicksTheCatalogue(t *testing.T) {
 		t.Errorf("what hub main pulls stays pulled on prerelease: %v", got["new-one"]["blocked"])
 	}
 
+	// The checkout can be ahead of the installed copy after a snapshot rollback.
+	// Browsing must use the runtime stamp; only setup's candidate view uses HEAD.
+	stamp := filepath.Join(e.ConfigHome, "inir", "version.json")
+	writeFixture(t, stamp, `{"install_mode":"repo-copy","repo_path":"`+repo+`","commit":"`+old+`"}`)
+	if got = see(); str(got["ii"], "version") != "2.36.2" {
+		t.Fatal("new prerelease family offered to rolled-back base", got["ii"])
+	}
+	e.CandidateBase = true
+	if got = see(); str(got["ii"], "version") != "2.36.27" {
+		t.Fatal("setup lost candidate family", got["ii"])
+	}
+	e.CandidateBase = false
+	if err := os.Remove(stamp); err != nil {
+		t.Fatal(err)
+	}
+
 	git("checkout", "-q", "-B", "prerelease", old)
 	if got = see(); str(got["ii"], "version") != "2.36.2" || got["new-one"] == nil {
 		t.Errorf("a base older than the catalogue's: ii %v, new-one %v", got["ii"]["version"], got["new-one"])

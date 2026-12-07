@@ -58,7 +58,7 @@ func (e *Env) installPlan(ids []string, items []Item, records map[string]Record,
 			if item["compatible"] != true {
 				return fail(ExitIncompatible, "%s needs iNiR %s (this is %s); run: inir update", id, str(item, "minInir"), e.Version)
 			}
-			if recorded && r.Version == str(item, "version") && r.SHA256 != "" && r.SHA256 != str(item, "sha256") {
+			if recorded && r.Version == str(item, "version") && (r.VersionEpoch != versionEpoch(item) || (r.SHA256 != "" && r.SHA256 != str(item, "sha256"))) {
 				return fail(ExitIntegrity, "%s: the source changed the checksum of an installed version", id)
 			}
 			if why := str(item, "blocked"); why != "" {

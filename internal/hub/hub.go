@@ -160,6 +160,7 @@ type Env struct {
 	ReachApprovals   map[string]bool // explicit, candidate-specific approvals for this invocation
 	ExpectedRegistry string          // optional baseline for a prepared or rollback operation
 	RegistryToken    string          // set under lock after a successful operation
+	CandidateBase    bool            // setup checks the selected checkout, not the still-installed copy
 	PreserveHeld     bool            // base preflight may keep a validated installed community component
 
 	pulled map[string][]Pull // per source, from its index
@@ -174,11 +175,12 @@ func Default() *Env {
 		return filepath.Join(home, fallback)
 	}
 	e := &Env{
-		ConfigHome: xdg("XDG_CONFIG_HOME", ".config"),
-		State:      filepath.Join(xdg("XDG_STATE_HOME", ".local/state"), "inir", "hub"),
-		Cache:      filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "inir", "hub"),
-		Plugins:    filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "inir", "plugins"),
-		Version:    "0.0.0",
+		ConfigHome:    xdg("XDG_CONFIG_HOME", ".config"),
+		State:         filepath.Join(xdg("XDG_STATE_HOME", ".local/state"), "inir", "hub"),
+		Cache:         filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "inir", "hub"),
+		Plugins:       filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "inir", "plugins"),
+		Version:       "0.0.0",
+		CandidateBase: os.Getenv("INIR_HUB_CANDIDATE_BASE") == "1",
 	}
 	for _, dir := range shell.ConfigDirs() {
 		if real, ok := shell.Installed(dir); ok {
@@ -262,9 +264,39 @@ func (e *Env) branch() string {
 	return strings.TrimSpace(string(out))
 }
 
+var baseCommitRE = regexp.MustCompile(`^[a-fA-F0-9]{7,64}$`)
+
 func (e *Env) hasBase(commit string) bool {
 	dir := e.checkout()
-	return dir != "" && exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", commit, "HEAD").Run() == nil
+	if dir == "" || !baseCommitRE.MatchString(commit) {
+		return false
+	}
+	head := "HEAD"
+	if !e.CandidateBase {
+		// A repo-copy can be behind its checkout after a rollback or a failed
+		// update. Only the installed commit is evidence that its QML APIs exist.
+		var stamp map[string]any
+		b, err := os.ReadFile(filepath.Join(e.userConfig(), "version.json"))
+		if err == nil && json.Unmarshal(b, &stamp) == nil {
+			mode := str(stamp, "install_mode")
+			if mode == "" {
+				mode = str(stamp, "installMode")
+			}
+			repo := str(stamp, "repo_path")
+			if repo == "" {
+				repo = str(stamp, "repoPath")
+			}
+			if mode == "repo-copy" || (mode == "" && repo != "" && e.Shell != dir) {
+				head = str(stamp, "commit")
+				if !baseCommitRE.MatchString(head) {
+					return false
+				}
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) || err == nil {
+			return false
+		}
+	}
+	return exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", commit, head).Run() == nil
 }
 
 // target is where iNiR loads each kind from; never a path the index chooses.
@@ -285,11 +317,11 @@ func (e *Env) target(kind, id string) string {
 func (e *Env) present(kind, id string) bool { return exists(e.target(kind, id)) }
 
 // changesAfter is what an update brings: the catalogue's notes for every version above the one installed.
-func changesAfter(item Item, installed string) []any {
+func changesAfter(item Item, installed Record) []any {
 	out := []any{}
 	list, _ := item["changes"].([]any)
 	for _, c := range list {
-		if m, ok := c.(map[string]any); ok && buildinfo.Newer(str(m, "version"), installed) {
+		if m, ok := c.(map[string]any); ok && newerRelease(str(m, "version"), versionEpoch(item), installed.Version, installed.VersionEpoch) {
 			out = append(out, m)
 		}
 	}
@@ -549,14 +581,14 @@ func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 			id, kindName := str(raw, "id"), str(raw, "kind")
 			kind, ok := KindOf(kindName)
 			// An id or version the index could aim outside the item's own folder is not listed at all.
-			if !ok || !validID(kind, id) || !semverRE.MatchString(str(raw, "version")) {
+			if !ok || !validID(kind, id) || !semverRE.MatchString(str(raw, "version")) || !validCatalogueEpoch(raw, source) {
 				continue
 			}
 			if r, installed := records[id]; installed && !sameOrigin(r, kindName, source) {
 				continue
 			}
 			at, listed := seen[id]
-			if listed && (source != Prerelease || str(items[at], "source") != Official || str(items[at], "kind") != kindName || !buildinfo.Newer(str(raw, "version"), str(items[at], "version"))) {
+			if listed && (source != Prerelease || str(items[at], "source") != Official || str(items[at], "kind") != kindName || !newerManifest(raw, items[at])) {
 				continue
 			}
 			if kind.Plugin && (early || slices.Contains(baseModules, id) || str(raw, "provides") != "modules/"+id || !validProvides(str(raw, "provides"))) {
@@ -599,18 +631,19 @@ func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 
 // Record is what the hub installed, in installed.json.
 type Record struct {
-	Kind      string   `json:"kind"`
-	Version   string   `json:"version"`
-	SHA256    string   `json:"sha256"`
-	Source    string   `json:"source"`
-	Name      string   `json:"name"`
-	Path      string   `json:"path"`
-	Installed string   `json:"installed"`
-	Provides  string   `json:"provides,omitempty"`
-	Requires  []string `json:"requires,omitempty"`
-	Authors   []string `json:"authors,omitempty"`
-	Page      string   `json:"page,omitempty"`
-	Reach     *Reach   `json:"reach,omitempty"`
+	Kind         string   `json:"kind"`
+	Version      string   `json:"version"`
+	VersionEpoch int      `json:"versionEpoch,omitempty"`
+	SHA256       string   `json:"sha256"`
+	Source       string   `json:"source"`
+	Name         string   `json:"name"`
+	Path         string   `json:"path"`
+	Installed    string   `json:"installed"`
+	Provides     string   `json:"provides,omitempty"`
+	Requires     []string `json:"requires,omitempty"`
+	Authors      []string `json:"authors,omitempty"`
+	Page         string   `json:"page,omitempty"`
+	Reach        *Reach   `json:"reach,omitempty"`
 }
 
 func (e *Env) records() map[string]Record {
@@ -640,7 +673,7 @@ func loadRecordsFile(filename string) (map[string]Record, error) {
 	}
 	for id, raw := range file.Items {
 		var r Record
-		if json.Unmarshal(raw, &r) != nil || !semverRE.MatchString(r.Version) {
+		if json.Unmarshal(raw, &r) != nil || !semverRE.MatchString(r.Version) || !validEpoch(id, r.Kind, r.Version, r.VersionEpoch) || (r.VersionEpoch != 0 && !officialSource(r.Source)) {
 			return nil, fail(ExitIntegrity, "Hub installed.json has an invalid record for %q; preserved without changes", id)
 		}
 		if k, ok := KindOf(r.Kind); !ok || !validID(k, id) || (k.Plugin && slices.Contains(baseModules, id)) || (r.Provides != "" && (!k.Plugin || r.Provides != "modules/"+id)) {
@@ -762,13 +795,13 @@ func (e *Env) Annotate(items []Item) []Item {
 			item["installedBlocked"] = e.pulledFor(r.Source, id, r.Version)
 		}
 		left := r.Source == Prerelease && !slices.Contains(e.Sources, Prerelease) && str(item, "version") != r.Version
-		item["update"] = ok && (buildinfo.Newer(str(item, "version"), r.Version) || left)
+		item["update"] = ok && (newerRelease(str(item, "version"), versionEpoch(item), r.Version, r.VersionEpoch) || left)
 		item["news"] = []any{}
 		// Never trust status fields supplied by a source.
 		delete(item, "reachReview")
 		delete(item, "retainedDigest")
 		if item["update"] == true {
-			item["news"] = changesAfter(item, r.Version)
+			item["news"] = changesAfter(item, r)
 		}
 		if recorded && (!ok || item["update"] == true) {
 			if review := reviewReach(item, r); review != nil {
@@ -947,6 +980,9 @@ func verifyNative(staging string, item Item, kind Kind) error {
 	}
 	if (kind.Plugin || kind.Name == "webapp" || kind.Name == "iris-theme") && str(v, "id") != id {
 		return fail(ExitIntegrity, "%s: package id differs from the catalogue", id)
+	}
+	if versionEpoch(v) != versionEpoch(item) {
+		return fail(ExitIntegrity, "%s: package version epoch differs from the catalogue", id)
 	}
 	if kind.Plugin {
 		if provides := str(v, "provides"); str(v, "kind") != kind.Name || (provides != "" && provides != "modules/"+id) {
@@ -1234,7 +1270,7 @@ func (e *Env) installItems(plan []Item, records map[string]Record, prepared bool
 		if err != nil {
 			return nil, err
 		}
-		after := Record{Kind: kind.Name, Version: str(item, "version"), SHA256: str(item, "sha256"),
+		after := Record{Kind: kind.Name, Version: str(item, "version"), VersionEpoch: versionEpoch(item), SHA256: str(item, "sha256"),
 			Source: str(item, "source"), Name: str(item, "name"), Installed: time.Now().Format(time.RFC3339Nano),
 			Provides: str(item, "provides"), Requires: strs(item, "requires"), Authors: strs(item, "authors"), Page: str(item, "page"), Reach: declaredReach(item)}
 		t, err := e.stage(item, kind, data, records, after)
@@ -1287,6 +1323,7 @@ func (e *Env) FetchPrepared(ids []string, version string) ([]Result, string, err
 	}
 	if version != "" {
 		e.Version = version
+		e.CandidateBase = true
 	}
 	raw, _ := e.Catalogue(0)
 	items := e.Annotate(raw)

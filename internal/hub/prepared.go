@@ -18,6 +18,7 @@ import (
 func preparedToken(version string, plan []Item, records map[string]Record) string {
 	type identity struct {
 		ID, Kind, Version, Hash, Source, Provides, Minimum, Retained string
+		VersionEpoch                                                 int
 		Requires                                                     []string
 		Reach                                                        *Reach
 	}
@@ -26,7 +27,7 @@ func preparedToken(version string, plan []Item, records map[string]Record) strin
 		requires := slices.Clone(strs(item, "requires"))
 		slices.Sort(requires)
 		entries = append(entries, identity{str(item, "id"), str(item, "kind"), str(item, "version"), str(item, "sha256"),
-			str(item, "source"), str(item, "provides"), str(item, "minInir"), str(item, "retainedDigest"), requires, declaredReach(item)})
+			str(item, "source"), str(item, "provides"), str(item, "minInir"), str(item, "retainedDigest"), versionEpoch(item), requires, declaredReach(item)})
 	}
 	data, _ := json.Marshal(struct {
 		Version string
@@ -38,6 +39,7 @@ func preparedToken(version string, plan []Item, records map[string]Record) strin
 }
 
 func (e *Env) InstallPrepared(ids []string, token string) ([]Result, error) {
+	e.CandidateBase = true
 	unlock, err := e.lock()
 	if err != nil {
 		return nil, err

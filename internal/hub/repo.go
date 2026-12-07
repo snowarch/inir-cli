@@ -404,6 +404,11 @@ func (r *Repo) check(folder string) *entry {
 	if minInir != "" && !semverRE.MatchString(minInir) {
 		r.errorf(hubFile, `"minInir" must be x.y.z`)
 	}
+	epoch := versionEpoch(hub)
+	if !validEpoch(id, kind.Name, version, epoch) || epoch != versionEpoch(native) ||
+		(epoch != 0 && (!semverRE.MatchString(minInir) || buildinfo.Newer(nihilResetBase, minInir))) {
+		r.errorf(hubFile, "versionEpoch is reserved for the official NiHiL 1.4+ reset; match the native manifest and require iNiR %s or newer", nihilResetBase)
+	}
 	changes := r.changes(hubFile, hub, version)
 	declaredList, ok := list(hub, "permissions")
 	declared := map[string]bool{}
@@ -662,6 +667,9 @@ func (r *Repo) check(folder string) *entry {
 		"description": description, "version": version, "authors": authors, "license": license, "tags": tags,
 		"permissions": orEmpty(perms), "minInir": minInir, "changes": changes} {
 		e.item[k] = v
+	}
+	if epoch != 0 {
+		e.item["versionEpoch"] = epoch
 	}
 	return e
 }
@@ -959,8 +967,9 @@ func (r *Repo) Bumps(base string) {
 			continue // new item
 		}
 		var was, now struct {
-			Version string
-			Changes map[string]any
+			Version      string
+			VersionEpoch int
+			Changes      map[string]any
 		}
 		json.Unmarshal([]byte(old), &was)
 		b, _ := os.ReadFile(filepath.Join(folder, "hub.json"))
@@ -968,7 +977,7 @@ func (r *Repo) Bumps(base string) {
 		if !semverRE.MatchString(was.Version) || !semverRE.MatchString(now.Version) {
 			continue
 		}
-		if !buildinfo.Newer(now.Version, was.Version) {
+		if !newerRelease(now.Version, now.VersionEpoch, was.Version, was.VersionEpoch) || (now.Version == was.Version && now.VersionEpoch != was.VersionEpoch) {
 			r.errorf(filepath.Join(folder, "hub.json"), `files changed: raise "version" so installed copies update`)
 		} else if _, said := now.Changes[now.Version]; !said {
 			r.errorf(filepath.Join(folder, "hub.json"), `"changes" › "%s": say what people will notice in this version`, now.Version)
