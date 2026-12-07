@@ -48,8 +48,18 @@ func (e *Env) installPlan(ids []string, items []Item, records map[string]Record,
 			if !fetch && item["conflict"] == true {
 				return fail(ExitConflict, "%s conflicts with a local item; iNiR leaves it alone", id)
 			}
+			if fetch && e.PreserveHeld && recorded && r.Kind == "component" && item["reachReview"] != nil && str(item, "installed") != "" {
+				var err error
+				item, err = e.retainHeldComponent(item, r)
+				if err != nil {
+					return err
+				}
+			}
 			if item["compatible"] != true {
 				return fail(ExitIncompatible, "%s needs iNiR %s (this is %s); run: inir update", id, str(item, "minInir"), e.Version)
+			}
+			if recorded && r.Version == str(item, "version") && r.SHA256 != "" && r.SHA256 != str(item, "sha256") {
+				return fail(ExitIntegrity, "%s: the source changed the checksum of an installed version", id)
 			}
 			if why := str(item, "blocked"); why != "" {
 				return fail(ExitPulled, "%s %s was pulled from the hub: %s", id, str(item, "version"), why)

@@ -150,14 +150,17 @@ func validProvides(p string) bool {
 
 // Env is where the hub reads and writes on this machine.
 type Env struct {
-	ConfigHome     string // XDG_CONFIG_HOME
-	State          string // installed.json and its lock
-	Cache          string // fetched indexes and packages
-	Plugins        string // installed families, components and Designs
-	Shell          string // the shell's runtime dir (shell.qml), where plugins are linked; "" when none
-	Version        string
-	Sources        []string
-	ReachApprovals map[string]bool // explicit, candidate-specific approvals for this invocation
+	ConfigHome       string // XDG_CONFIG_HOME
+	State            string // installed.json and its lock
+	Cache            string // fetched indexes and packages
+	Plugins          string // installed families, components and Designs
+	Shell            string // the shell's runtime dir (shell.qml), where plugins are linked; "" when none
+	Version          string
+	Sources          []string
+	ReachApprovals   map[string]bool // explicit, candidate-specific approvals for this invocation
+	ExpectedRegistry string          // optional baseline for a prepared or rollback operation
+	RegistryToken    string          // set under lock after a successful operation
+	PreserveHeld     bool            // base preflight may keep a validated installed community component
 
 	pulled map[string][]Pull // per source, from its index
 }
@@ -616,8 +619,12 @@ func (e *Env) records() map[string]Record {
 }
 
 func (e *Env) loadRecords() (map[string]Record, error) {
+	return loadRecordsFile(filepath.Join(e.State, "installed.json"))
+}
+
+func loadRecordsFile(filename string) (map[string]Record, error) {
 	out := map[string]Record{}
-	b, err := os.ReadFile(filepath.Join(e.State, "installed.json"))
+	b, err := os.ReadFile(filename)
 	if errors.Is(err, os.ErrNotExist) {
 		return out, nil
 	}
@@ -654,6 +661,39 @@ func sameOrigin(r Record, kind, source string) bool {
 	return (r.Source == Official || r.Source == Prerelease) && (source == Official || source == Prerelease)
 }
 
+func (e *Env) registryToken() (string, error) {
+	b, err := os.ReadFile(filepath.Join(e.State, "installed.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "absent", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return packageDigest(b), nil
+}
+
+func (e *Env) checkExpectedRegistry() error {
+	if e.ExpectedRegistry == "" {
+		return nil
+	}
+	current, err := e.registryToken()
+	if err != nil {
+		return err
+	}
+	if current != e.ExpectedRegistry {
+		return fail(ExitConflict, "Hub installed registry changed since the checkpoint; preserved without changes")
+	}
+	return nil
+}
+
+func (e *Env) markRegistry() error {
+	token, err := e.registryToken()
+	if err == nil {
+		e.RegistryToken = token
+	}
+	return err
+}
+
 func (e *Env) saveRecords(records map[string]Record) error {
 	data, err := json.MarshalIndent(map[string]any{"schema": 1, "items": records}, "", " ")
 	if err != nil {
@@ -661,6 +701,9 @@ func (e *Env) saveRecords(records map[string]Record) error {
 	}
 	return writeAtomic(filepath.Join(e.State, "installed.json"), append(data, '\n'))
 }
+
+// ReadLock also recovers any interrupted write before reading a consistent registry and catalogue.
+func (e *Env) ReadLock() (func(), error) { return e.lock() }
 
 func (e *Env) lock() (func(), error) {
 	if err := os.MkdirAll(e.State, 0o755); err != nil {
@@ -723,6 +766,7 @@ func (e *Env) Annotate(items []Item) []Item {
 		item["news"] = []any{}
 		// Never trust status fields supplied by a source.
 		delete(item, "reachReview")
+		delete(item, "retainedDigest")
 		if item["update"] == true {
 			item["news"] = changesAfter(item, r.Version)
 		}
@@ -843,11 +887,29 @@ func unpack(data []byte, dest string, kind Kind) error {
 	}
 }
 
+func (e *Env) packageCache(item Item) string {
+	return filepath.Join(e.Cache, "packages", str(item, "id")+"-"+str(item, "version")+".tar.gz")
+}
+
+func packageDigest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+func (e *Env) cachedPackage(item Item, kind Kind) ([]byte, error) {
+	p := e.packageCache(item)
+	limit, _, _ := kind.limits()
+	st, err := os.Stat(p)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > limit {
+		return nil, fail(ExitIntegrity, "%s: prepared package is missing or invalid", str(item, "id"))
+	}
+	b, err := os.ReadFile(p)
+	if err != nil || packageDigest(b) != str(item, "sha256") {
+		return nil, fail(ExitIntegrity, "%s: prepared package checksum changed", str(item, "id"))
+	}
+	return b, nil
+}
+
 func (e *Env) download(item Item, kind Kind) ([]byte, error) {
 	want := str(item, "sha256")
-	sum := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
-	cached := filepath.Join(e.Cache, "packages", str(item, "id")+"-"+str(item, "version")+".tar.gz")
-	if b, err := os.ReadFile(cached); err == nil && sum(b) == want {
+	if b, err := e.cachedPackage(item, kind); err == nil {
 		return b, nil
 	}
 	limit, _, _ := kind.limits()
@@ -857,73 +919,84 @@ func (e *Env) download(item Item, kind Kind) ([]byte, error) {
 	if d := str(item, "downloadUrl"); d != "" {
 		data, err = e.fetch(d, limit)
 	}
-	if err != nil || sum(data) != want {
+	if err != nil || packageDigest(data) != want {
 		if data, err = e.fetch(str(item, "packageUrl"), limit); err != nil {
 			return nil, err
 		}
 	}
-	if sum(data) != want {
+	if packageDigest(data) != want {
 		return nil, fail(ExitIntegrity, "%s: package does not match the checksum the hub lists; nothing was installed", str(item, "id"))
 	}
-	_ = writeAtomic(cached, data)
+	if err := writeAtomic(e.packageCache(item), data); err != nil {
+		return nil, err
+	}
 	return data, nil
 }
 
-func (e *Env) place(item Item, kind Kind, data []byte, records map[string]Record, after Record) (string, error) {
+func verifyNative(staging string, item Item, kind Kind) error {
 	id := str(item, "id")
-	target := e.target(kind.Name, id)
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", err
-	}
-	tmp, err := os.MkdirTemp(filepath.Dir(target), ".hub-"+id+"-")
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		if !exists(e.transactionPath()) {
-			os.RemoveAll(tmp)
-		}
-	}()
-	staging := filepath.Join(tmp, "item")
-	if err := os.Mkdir(staging, 0o755); err != nil {
-		return "", err
-	}
-	if err := unpack(data, staging, kind); err != nil {
-		return "", err
-	}
 	// Refuse a file iNiR could not read.
 	native := filepath.Join(staging, kind.Native)
 	b, err := os.ReadFile(native)
 	var v map[string]any
 	if err != nil || json.Unmarshal(b, &v) != nil || v == nil {
-		return "", fail(ExitIntegrity, "%s: package has no readable %s", id, kind.Native)
+		return fail(ExitIntegrity, "%s: package has no readable %s", id, kind.Native)
 	}
-	if kind.Name != "theme" && kind.Name != "iris-theme" && str(v, "version") != after.Version {
-		return "", fail(ExitIntegrity, "%s: package version differs from the catalogue", id)
+	if kind.Name != "theme" && kind.Name != "iris-theme" && str(v, "version") != str(item, "version") {
+		return fail(ExitIntegrity, "%s: package version differs from the catalogue", id)
 	}
 	if (kind.Plugin || kind.Name == "webapp" || kind.Name == "iris-theme") && str(v, "id") != id {
-		return "", fail(ExitIntegrity, "%s: package id differs from the catalogue", id)
+		return fail(ExitIntegrity, "%s: package id differs from the catalogue", id)
 	}
 	if kind.Plugin {
 		if provides := str(v, "provides"); str(v, "kind") != kind.Name || (provides != "" && provides != "modules/"+id) {
-			return "", fail(ExitIntegrity, "%s: package plugin identity differs from the catalogue", id)
+			return fail(ExitIntegrity, "%s: package plugin identity differs from the catalogue", id)
 		}
+	}
+	return nil
+}
+
+func (e *Env) stage(item Item, kind Kind, data []byte, records map[string]Record, after Record) (transaction, error) {
+	id := str(item, "id")
+	target := e.target(kind.Name, id)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return transaction{}, err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(target), ".hub-"+id+"-")
+	if err != nil {
+		return transaction{}, err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			os.RemoveAll(tmp)
+		}
+	}()
+	staging := filepath.Join(tmp, "item")
+	if err := os.Mkdir(staging, 0o755); err != nil {
+		return transaction{}, err
+	}
+	if err := unpack(data, staging, kind); err != nil {
+		return transaction{}, err
+	}
+	if err := verifyNative(staging, item, kind); err != nil {
+		return transaction{}, err
+	}
+	if kind.Plugin {
 		if e.linkTaken(id, str(item, "provides")) {
-			return "", fail(ExitConflict, "%s has a local link or directory; iNiR leaves it alone", id)
+			return transaction{}, fail(ExitConflict, "%s has a local link or directory; iNiR leaves it alone", id)
 		}
 		if err := e.canLink(id, str(item, "provides")); err != nil {
-			return "", err
+			return transaction{}, err
 		}
 	}
 	after.Path = target
-	t, err := e.beginTransaction(id, kind, tmp, records, &after)
+	t, err := e.describeTransaction(id, kind, tmp, records, &after)
 	if err != nil {
-		return "", err
+		return transaction{}, err
 	}
-	if err := e.applyTransaction(t, records, e.saveRecords); err != nil {
-		return "", err
-	}
-	return target, nil
+	keep = true
+	return t, nil
 }
 
 // canLink: the shell has the folder a plugin goes in and nothing of someone else's sits at its path.
@@ -943,12 +1016,19 @@ func (e *Env) canLink(id, provides string) error {
 
 // link puts a plugin at its shell path (a family at modules/<id>), so the shell imports it as if it were in the tree.
 func (e *Env) link(id, provides, want string) error {
+	if err := e.linkManaged(id, provides, want); err != nil {
+		return err
+	}
+	e.refreshShellFiles()
+	return nil
+}
+
+func (e *Env) linkManaged(id, provides, want string) error {
 	if err := e.canLink(id, provides); err != nil {
 		return err
 	}
 	at := filepath.Join(e.Shell, provides)
 	if dest, err := os.Readlink(at); err == nil && dest == want {
-		e.refreshShellFiles()
 		return nil
 	}
 	tmp := at + ".hub-link"
@@ -959,7 +1039,6 @@ func (e *Env) link(id, provides, want string) error {
 	if err := os.Rename(tmp, at); err != nil {
 		return err
 	}
-	e.refreshShellFiles()
 	return nil
 }
 
@@ -1093,8 +1172,15 @@ func (e *Env) Install(ids []string) ([]Result, error) {
 		return nil, err
 	}
 	defer unlock()
+	if err := e.checkExpectedRegistry(); err != nil {
+		return nil, err
+	}
 	items, _ := e.Catalogue(0)
-	return e.install(ids, e.Annotate(items))
+	results, err := e.install(ids, e.Annotate(items))
+	if err == nil {
+		err = e.markRegistry()
+	}
+	return results, err
 }
 
 func (e *Env) install(ids []string, items []Item) ([]Result, error) {
@@ -1103,42 +1189,81 @@ func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	return e.installItems(plan, records, false)
+}
+
+func (e *Env) installItems(plan []Item, records map[string]Record, prepared bool) ([]Result, error) {
 	var results []Result
+	var staged []transaction
+	pluginNoop := false
+	defer func() {
+		e.cleanupStaged(staged)
+	}()
+	// Validate and unpack every candidate before touching any installed package.
 	for _, item := range plan {
 		id := str(item, "id")
 		kind, _ := KindOf(str(item, "kind"))
 		from := str(item, "installed")
+		target := e.target(kind.Name, id)
 		if from != "" && item["update"] != true {
-			// a rollback or a fresh copy of the runtime took the link away; the store still has it
-			if at := filepath.Join(e.Shell, str(item, "provides")); kind.Plugin && e.Shell != "" && !exists(at) {
-				if err := e.link(id, str(item, "provides"), e.target(kind.Name, id)); err != nil {
-					return results, err
+			if kind.Plugin && e.Shell != "" && !exists(filepath.Join(e.Shell, str(item, "provides"))) {
+				if err := e.canLink(id, str(item, "provides")); err != nil {
+					return nil, err
 				}
-				results = append(results, Result{ID: id, Kind: kind.Name, Version: from, Changed: true, From: from, Path: e.target(kind.Name, id)})
-				continue
+				tmp, err := os.MkdirTemp(filepath.Dir(target), ".hub-"+id+"-")
+				if err != nil {
+					return nil, err
+				}
+				before := recordAt(records, id)
+				staged = append(staged, transaction{ID: id, Kind: kind.Name, Target: target, Temp: tmp, Link: filepath.Join(e.Shell, "modules", id),
+					HadTarget: true, RelinkOnly: true, Before: before, After: before})
+				results = append(results, Result{ID: id, Kind: kind.Name, Version: from, Changed: true, From: from, Path: target})
+			} else {
+				pluginNoop = pluginNoop || kind.Plugin
+				results = append(results, Result{ID: id, Kind: kind.Name, Version: from})
 			}
-			// a store copy from before plugins carried their qmldir gets them here
-			if kind.Plugin {
-				e.refreshShellFiles()
-			}
-			results = append(results, Result{ID: id, Kind: kind.Name, Version: from})
 			continue
 		}
-		data, err := e.download(item, kind)
+		var data []byte
+		var err error
+		if prepared {
+			data, err = e.cachedPackage(item, kind)
+		} else {
+			data, err = e.download(item, kind)
+		}
 		if err != nil {
-			return results, err
+			return nil, err
 		}
 		after := Record{Kind: kind.Name, Version: str(item, "version"), SHA256: str(item, "sha256"),
 			Source: str(item, "source"), Name: str(item, "name"), Installed: time.Now().Format(time.RFC3339Nano),
 			Provides: str(item, "provides"), Requires: strs(item, "requires"), Authors: strs(item, "authors"), Page: str(item, "page"), Reach: declaredReach(item)}
-		at, err := e.place(item, kind, data, records, after)
+		t, err := e.stage(item, kind, data, records, after)
 		if err != nil {
-			return results, err
+			return nil, err
 		}
-		if kind.Plugin {
-			e.applyColours(id, str(item, "provides"))
+		// A base update has its own complete checkpoint. Only same-base item updates
+		// retain a separate previous generation, which may safely be restored on that base.
+		t.Retain = !prepared
+		t.Base = e.Version
+		if t.Retain && t.HadTarget {
+			if _, err = treeDigest(t.Target); err != nil {
+				_ = os.RemoveAll(t.Temp)
+				return nil, err
+			}
 		}
-		results = append(results, Result{ID: id, Kind: kind.Name, Version: str(item, "version"), Changed: true, From: from, Path: at})
+		staged = append(staged, t)
+		results = append(results, Result{ID: id, Kind: kind.Name, Version: after.Version, Changed: true, From: from, Path: target})
+	}
+	if err := e.applyBatch(staged, records, e.saveRecords); err != nil {
+		return nil, err
+	}
+	for _, t := range staged {
+		if t.Link != "" && !t.RelinkOnly {
+			e.applyColours(t.ID, t.After.Provides)
+		}
+	}
+	if pluginNoop && len(staged) == 0 {
+		e.refreshShellFiles()
 	}
 	return results, nil
 }
@@ -1146,11 +1271,20 @@ func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 // Fetch puts each id and what it needs in the cache, checked against the iNiR version they are for: setup fetches
 // the families before it syncs a new base, so nothing is switched until everything is in hand.
 func (e *Env) Fetch(ids []string, version string) ([]Result, error) {
+	results, _, err := e.FetchPrepared(ids, version)
+	return results, err
+}
+
+// FetchPrepared returns the exact reviewed plan's identity for the installer to carry across a base sync.
+func (e *Env) FetchPrepared(ids []string, version string) ([]Result, string, error) {
 	unlock, err := e.lock()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer unlock()
+	if err := e.checkExpectedRegistry(); err != nil {
+		return nil, "", err
+	}
 	if version != "" {
 		e.Version = version
 	}
@@ -1158,18 +1292,30 @@ func (e *Env) Fetch(ids []string, version string) ([]Result, error) {
 	items := e.Annotate(raw)
 	plan, err := e.installPlan(ids, items, e.records(), true)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var results []Result
 	for _, item := range plan {
 		id := str(item, "id")
 		kind, _ := KindOf(str(item, "kind"))
-		if _, err := e.download(item, kind); err != nil {
-			return results, err
+		if item["retainedDigest"] != nil {
+			results = append(results, Result{ID: id, Kind: kind.Name, Version: str(item, "version")})
+			continue
+		}
+		data, err := e.download(item, kind)
+		if err != nil {
+			return results, "", err
+		}
+		// Unpack and verify now, while the old runtime is still untouched.
+		if err = e.verifyFetched(item, kind, data); err != nil {
+			return results, "", err
 		}
 		results = append(results, Result{ID: id, Kind: kind.Name, Version: str(item, "version")})
 	}
-	return results, nil
+	if err := e.markRegistry(); err != nil {
+		return nil, "", err
+	}
+	return results, preparedToken(e.Version, plan, e.records()), nil
 }
 
 // LinkLocal links plugin folders of your own into the shell, to work on one: what you save shows on the next
@@ -1216,6 +1362,9 @@ func (e *Env) Update(ids []string) ([]Result, error) {
 		return nil, err
 	}
 	defer unlock()
+	if err := e.checkExpectedRegistry(); err != nil {
+		return nil, err
+	}
 	raw, _ := e.Catalogue(0)
 	items := e.Annotate(raw)
 	var held []string
@@ -1232,6 +1381,9 @@ func (e *Env) Update(ids []string) ([]Result, error) {
 	}
 	results, err := e.install(ids, items)
 	if err != nil {
+		return results, err
+	}
+	if err = e.markRegistry(); err != nil {
 		return results, err
 	}
 	if len(held) > 0 {

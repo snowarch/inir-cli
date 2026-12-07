@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,15 +11,18 @@ import (
 )
 
 type transaction struct {
-	ID        string  `json:"id"`
-	Kind      string  `json:"kind"`
-	Target    string  `json:"target"`
-	Temp      string  `json:"temp"`
-	Link      string  `json:"link,omitempty"`
-	HadTarget bool    `json:"hadTarget"`
-	HadLink   bool    `json:"hadLink"`
-	Before    *Record `json:"before"`
-	After     *Record `json:"after"`
+	ID         string  `json:"id"`
+	Kind       string  `json:"kind"`
+	Target     string  `json:"target"`
+	Temp       string  `json:"temp"`
+	Link       string  `json:"link,omitempty"`
+	HadTarget  bool    `json:"hadTarget"`
+	HadLink    bool    `json:"hadLink"`
+	RelinkOnly bool    `json:"relinkOnly,omitempty"`
+	Retain     bool    `json:"retain,omitempty"`
+	Base       string  `json:"base,omitempty"`
+	Before     *Record `json:"before"`
+	After      *Record `json:"after"`
 }
 
 func (e *Env) transactionPath() string { return filepath.Join(e.State, "pending.json") }
@@ -55,7 +59,7 @@ func sameRecord(a, b *Record) bool {
 	return string(left) == string(right)
 }
 
-func (e *Env) beginTransaction(id string, kind Kind, temp string, records map[string]Record, after *Record) (transaction, error) {
+func (e *Env) describeTransaction(id string, kind Kind, temp string, records map[string]Record, after *Record) (transaction, error) {
 	t := transaction{ID: id, Kind: kind.Name, Target: e.target(kind.Name, id), Temp: temp, Before: recordAt(records, id), After: after}
 	t.HadTarget = exists(t.Target)
 	if kind.Plugin && e.Shell != "" {
@@ -79,6 +83,14 @@ func (e *Env) beginTransaction(id string, kind Kind, temp string, records map[st
 	if sameRecord(t.Before, t.After) {
 		return t, fail(ExitIntegrity, "%s: identical transaction records", id)
 	}
+	return t, nil
+}
+
+func (e *Env) beginTransaction(id string, kind Kind, temp string, records map[string]Record, after *Record) (transaction, error) {
+	t, err := e.describeTransaction(id, kind, temp, records, after)
+	if err != nil {
+		return t, err
+	}
 	data, err := json.Marshal(t)
 	if err == nil {
 		err = writeAtomic(e.transactionPath(), data)
@@ -94,7 +106,11 @@ func (e *Env) validateTransaction(t transaction) error {
 	if t.Link != "" && (!kind.Plugin || e.Shell == "" || t.Link != filepath.Join(e.Shell, "modules", t.ID)) {
 		return fail(ExitIntegrity, "Hub pending transaction refers to another runtime; preserved for recovery")
 	}
-	if sameRecord(t.Before, t.After) || (t.HadTarget && t.Before == nil) {
+	if t.RelinkOnly {
+		if !kind.Plugin || t.Link == "" || t.HadLink || !t.HadTarget || t.Before == nil || !sameRecord(t.Before, t.After) {
+			return fail(ExitIntegrity, "invalid Hub relink journal")
+		}
+	} else if sameRecord(t.Before, t.After) || (t.HadTarget && t.Before == nil) {
 		return fail(ExitIntegrity, "Hub pending transaction has invalid records; preserved for recovery")
 	}
 	for _, r := range []*Record{t.Before, t.After} {
@@ -117,6 +133,11 @@ func (e *Env) recoverTransaction() error {
 	if err != nil {
 		return err
 	}
+	// Older clients reject the batch array as an unreadable single-item journal.
+	// Keep it at the same path so a downgrade cannot mutate a pending batch.
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		return e.recoverBatch()
+	}
 	var t transaction
 	if json.Unmarshal(data, &t) != nil {
 		return fail(ExitIntegrity, "Hub pending transaction is unreadable; preserved for recovery")
@@ -132,6 +153,41 @@ func (e *Env) recoverTransaction() error {
 	committed := sameRecord(current, t.After)
 	if !committed && !sameRecord(current, t.Before) {
 		return fail(ExitIntegrity, "%s: Hub record changed during a pending transaction; preserved for recovery", t.ID)
+	}
+	if err := e.recoverFiles(t, committed); err != nil {
+		return err
+	}
+	if t.Link != "" {
+		e.refreshShellFiles()
+	}
+	if err := os.Remove(e.transactionPath()); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(t.Temp); err != nil {
+		fmt.Fprintf(os.Stderr, "inir hub: retained transaction files in %s: %v\n", t.Temp, err)
+	}
+	return nil
+}
+
+// recoverFiles is idempotent while the journal and staging directory remain.
+func (e *Env) recoverFiles(t transaction, committed bool) error {
+	if t.RelinkOnly {
+		if !exists(t.Target) {
+			return fail(ExitIntegrity, "%s: relink target missing", t.ID)
+		}
+		if committed {
+			if e.linkTaken(t.ID, "modules/"+t.ID) {
+				return fail(ExitConflict, "%s: local override prevents recovery", t.ID)
+			}
+			if err := e.linkManaged(t.ID, "modules/"+t.ID, t.Target); err != nil {
+				return err
+			}
+		} else if dest, err := os.Readlink(t.Link); err == nil && dest == t.Target {
+			if err = os.Remove(t.Link); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if committed {
 		if exists(t.Target) != (t.After != nil) {
@@ -163,9 +219,13 @@ func (e *Env) recoverTransaction() error {
 		}
 		if t.Link != "" {
 			dest, err := os.Readlink(t.Link)
-			if t.HadLink && errors.Is(err, os.ErrNotExist) {
-				if err := os.Symlink(t.Target, t.Link); err != nil {
-					return err
+			if t.HadLink {
+				if errors.Is(err, os.ErrNotExist) {
+					if err := os.Symlink(t.Target, t.Link); err != nil {
+						return err
+					}
+				} else if err != nil || dest != t.Target {
+					return fail(ExitConflict, "%s: managed link was replaced during recovery", t.ID)
 				}
 			} else if !t.HadLink && err == nil && dest == t.Target {
 				if err := os.Remove(t.Link); err != nil {
@@ -173,15 +233,6 @@ func (e *Env) recoverTransaction() error {
 				}
 			}
 		}
-	}
-	if t.Link != "" {
-		e.refreshShellFiles()
-	}
-	if err := os.Remove(e.transactionPath()); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(t.Temp); err != nil {
-		fmt.Fprintf(os.Stderr, "inir hub: retained transaction files in %s: %v\n", t.Temp, err)
 	}
 	return nil
 }
@@ -192,6 +243,19 @@ func (e *Env) applyTransaction(t transaction, records map[string]Record, persist
 			err = errors.Join(err, recoveryErr)
 		}
 	}()
+	if err := e.applyFiles(t, records); err != nil {
+		return err
+	}
+	return persist(records)
+}
+
+func (e *Env) applyFiles(t transaction, records map[string]Record) error {
+	if t.RelinkOnly {
+		if e.linkTaken(t.ID, "modules/"+t.ID) {
+			return fail(ExitConflict, "%s: local override prevents relink", t.ID)
+		}
+		return e.linkManaged(t.ID, "modules/"+t.ID, t.Target)
+	}
 	if t.HadTarget {
 		if err := os.Rename(t.Target, filepath.Join(t.Temp, "old")); err != nil {
 			return err
@@ -205,7 +269,7 @@ func (e *Env) applyTransaction(t transaction, records map[string]Record, persist
 			if e.linkTaken(t.ID, "modules/"+t.ID) {
 				return fail(ExitConflict, "%s has a local override; iNiR leaves it alone", t.ID)
 			}
-			if err := e.link(t.ID, "modules/"+t.ID, t.Target); err != nil {
+			if err := e.linkManaged(t.ID, "modules/"+t.ID, t.Target); err != nil {
 				return err
 			}
 		}
@@ -220,7 +284,7 @@ func (e *Env) applyTransaction(t transaction, records map[string]Record, persist
 		}
 		delete(records, t.ID)
 	}
-	return persist(records)
+	return nil
 }
 
 func (e *Env) removeItem(id string, record Record, records map[string]Record) error {

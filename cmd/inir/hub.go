@@ -21,9 +21,11 @@ const hubUsage = `Usage: inir hub <verb> [args] [--json]
   list [--installed|--updates] [--kind KIND]
   search TEXT...
   info ID
-  install ID... [--accept-reach TOKEN]
+  install ID... [--accept-reach TOKEN] [--prepared TOKEN]
   update [ID...] [--accept-reach TOKEN]  every update when no id is given
   remove ID...
+  restore-previous                           restore the previous replaced packages on the same base
+  checkpoint DIR | restore-checkpoint DIR  save or restore all managed packages and their registry
   fetch ID... [--for VERSION]           download into the cache only, checked against that iNiR version
   link DIR...                           link a plugin folder of your own into the shell, to work on it
   social                                publish your votes, reactions and installs (hub.social in config.json)
@@ -116,7 +118,7 @@ func runHub(args []string) (int, bool) {
 		}
 		fmt.Println(line)
 		return 0, true
-	case "status", "sources", "sync", "list", "search", "info", "install", "update", "remove", "fetch", "link":
+	case "status", "sources", "sync", "list", "search", "info", "install", "update", "remove", "fetch", "link", "checkpoint", "restore-checkpoint", "restore-previous":
 	case "open":
 		if len(rest) == 0 {
 			return callTarget([]string{"settingsNav", "open", "hub"})
@@ -151,11 +153,49 @@ func usageErr(format string, a ...any) error {
 
 func hubClient(verb string, args []string, asJSON bool) (int, error) {
 	env := hub.Default()
-	switch verb {
-	case "status", "sources", "sync", "list", "search", "info":
-		if err := env.CheckState(); err != nil {
+	if i := slices.Index(args, "--preserve-held"); i >= 0 {
+		if verb != "fetch" && !(verb == "install" && slices.Contains(args, "--prepared")) {
+			return 0, usageErr("--preserve-held requires a prepared base update")
+		}
+		env.PreserveHeld = true
+		args = slices.Delete(slices.Clone(args), i, i+1)
+	}
+	if verb == "install" || verb == "update" || verb == "fetch" || verb == "checkpoint" || verb == "restore-checkpoint" {
+		if i := slices.Index(args, "--expect"); i >= 0 {
+			if i+1 >= len(args) || (args[i+1] != "absent" && len(args[i+1]) != 64) {
+				return 0, usageErr("--expect requires a Hub registry token")
+			}
+			env.ExpectedRegistry = args[i+1]
+			args = slices.Delete(slices.Clone(args), i, i+2)
+		}
+	}
+	if verb == "checkpoint" || verb == "restore-checkpoint" {
+		if len(args) != 1 {
+			return 0, usageErr("inir hub %s DIRECTORY", verb)
+		}
+		var err error
+		if verb == "checkpoint" {
+			err = env.Checkpoint(args[0])
+		} else {
+			err = env.RestoreCheckpoint(args[0])
+		}
+		if err != nil {
 			return 0, err
 		}
+		if asJSON {
+			printJSON(map[string]any{"ok": true, "registry": env.RegistryToken})
+		} else {
+			fmt.Printf("%s: %s\n", verb, args[0])
+		}
+		return 0, nil
+	}
+	switch verb {
+	case "status", "sources", "sync", "list", "search", "info":
+		unlock, err := env.ReadLock()
+		if err != nil {
+			return 0, err
+		}
+		defer unlock()
 	}
 	switch verb {
 	case "status", "sources", "sync":
@@ -275,6 +315,15 @@ func hubClient(verb string, args []string, asJSON bool) (int, error) {
 		return 0, nil
 	}
 
+	prepared := ""
+	if verb == "install" {
+		if i := slices.Index(args, "--prepared"); i >= 0 {
+			if i+1 >= len(args) || len(args[i+1]) != 64 {
+				return 0, usageErr("--prepared requires the token returned by hub fetch --json")
+			}
+			prepared, args = args[i+1], slices.Delete(slices.Clone(args), i, i+2)
+		}
+	}
 	// A review token approves only the exact candidate, never all future reach changes.
 	if verb == "install" || verb == "update" {
 		env.ReachApprovals = map[string]bool{}
@@ -301,12 +350,21 @@ func hubClient(verb string, args []string, asJSON bool) (int, error) {
 	var results []hub.Result
 	var err error
 	switch {
+	case verb == "restore-previous":
+		if len(args) != 0 {
+			return 0, usageErr("inir hub restore-previous")
+		}
+		results, err = env.UndoPrevious()
 	case verb == "update":
 		results, err = env.Update(args)
 	case len(args) == 0:
 		return 0, usageErr("inir hub %s ID...", verb)
 	case verb == "install":
-		results, err = env.Install(args)
+		if prepared != "" {
+			results, err = env.InstallPrepared(args, prepared)
+		} else {
+			results, err = env.Install(args)
+		}
 	case verb == "fetch":
 		version := ""
 		if i := slices.Index(args, "--for"); i >= 0 && i+1 < len(args) {
@@ -316,12 +374,12 @@ func hubClient(verb string, args []string, asJSON bool) (int, error) {
 			return 0, usageErr("inir hub fetch ID... [--for VERSION]")
 		}
 		// nothing installed yet, so the shell is not told
-		results, err := env.Fetch(args, version)
+		results, prepared, err := env.FetchPrepared(args, version)
 		switch {
 		case err != nil:
 			return 0, err
 		case asJSON:
-			printJSON(map[string]any{"ok": true, "results": append([]hub.Result{}, results...)})
+			printJSON(map[string]any{"ok": true, "results": append([]hub.Result{}, results...), "prepared": prepared, "registry": env.RegistryToken})
 		default:
 			for _, r := range results {
 				fmt.Printf("fetched %s %s\n", r.ID, r.Version)
@@ -344,7 +402,7 @@ func hubClient(verb string, args []string, asJSON bool) (int, error) {
 		if results == nil {
 			results = []hub.Result{}
 		}
-		printJSON(map[string]any{"ok": true, "results": results})
+		printJSON(map[string]any{"ok": true, "results": results, "registry": env.RegistryToken})
 		return 0, nil
 	}
 	if len(results) == 0 {
