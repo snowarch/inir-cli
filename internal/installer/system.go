@@ -23,6 +23,7 @@ type System struct {
 	SDDM     bool   // the login screen can take the pixel theme
 	Sudo     bool   // sudo works without asking right now
 	Umbriel  bool   // Umbriel, the other compositor iNiR runs on, is installed
+	Jay      bool
 	// Others are other shells installed here: they stay unless the person asks
 	// to remove them; Replace are Quickshell builds setup swaps for the stable one.
 	Others, Replace []string
@@ -61,6 +62,8 @@ func Detect(confDir string) System {
 	s.Sudo = exec.Command("sudo", "-n", "true").Run() == nil
 	_, err = exec.LookPath("umbriel")
 	s.Umbriel = err == nil
+	_, err = exec.LookPath("jay")
+	s.Jay = err == nil
 	if s.OS == "arch" {
 		s.Others = pacmanInstalled(otherShells...)
 		s.Replace = pacmanInstalled("quickshell-git", "quickshell-bin")

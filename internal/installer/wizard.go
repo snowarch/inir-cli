@@ -165,23 +165,32 @@ func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*h
 		),
 	}
 	// With Umbriel absent and no way for setup to install it, there is nothing to pick: Review says why.
-	if c.askCompositor && (s.Umbriel || umbrielInstallable(s.OS, s.Release)) {
-		where := huh.NewSelect[string]().Title("Where iNiR runs").Value(&c.Compositor)
+	if c.askCompositor && (s.Umbriel || umbrielInstallable(s.OS, s.Release) || s.Jay || s.OS == "arch") {
+		niri := huh.NewOption("Niri  "+faint(t, "add Umbriel any time"), "")
 		if s.Umbriel {
-			where = where.Description("Umbriel is installed here too. Pick it at the login screen like Niri.").
-				Options(
-					huh.NewOption("Niri and Umbriel  "+faint(t, "Umbriel gets iNiR's keys, your Niri shortcuts and the shell"), "both"),
-					huh.NewOption("Niri only  "+faint(t, "Umbriel stays exactly as it is"), "niri"))
-		} else {
-			installs := "installs Umbriel now, with iNiR's setup and your Niri shortcuts"
-			if umbrielBuilt(s.OS) {
-				installs = "builds Umbriel now (not packaged here, a few minutes), with iNiR's setup"
-			}
-			where = where.Description("Both are Wayland compositors; you pick one at the login screen.").
-				Options(
-					huh.NewOption("Niri  "+faint(t, "add Umbriel any time: iNiR sets itself up there on your first login"), ""),
-					huh.NewOption("Niri and Umbriel  "+faint(t, installs), "both"))
+			niri = huh.NewOption("Niri only  "+faint(t, "Umbriel stays exactly as it is"), "niri")
 		}
+		options := []huh.Option[string]{niri}
+		if s.Umbriel || umbrielInstallable(s.OS, s.Release) {
+			installs := "installs Umbriel with iNiR's setup and your Niri shortcuts"
+			if s.Umbriel {
+				installs = "sets up the installed Umbriel"
+			} else if umbrielBuilt(s.OS) {
+				installs = "builds Umbriel from source with iNiR's setup"
+			}
+			options = append(options, huh.NewOption("Niri and Umbriel  "+faint(t, installs), "both"))
+		}
+		if s.Jay || s.OS == "arch" {
+			line := "installs stable Jay from the distribution or AUR"
+			if s.Jay {
+				line = "sets up the installed Jay; existing config is kept"
+			}
+			options = append(options, huh.NewOption("Niri and Jay  "+faint(t, line), "jay"))
+		}
+		if c.Compositor == "" && s.Umbriel {
+			c.Compositor = "niri"
+		}
+		where := huh.NewSelect[string]().Title("Where iNiR runs").Description("Choose a session at the login screen. Niri remains available.").Value(&c.Compositor).Options(options...)
 		groups = append(groups, huh.NewGroup(where))
 	}
 	if len(s.Others) > 0 {
@@ -232,6 +241,10 @@ func Review(s System, pk Packages, c Choices) string {
 		line("Swaps %s for the stable Quickshell", strings.Join(s.Replace, ", "))
 	}
 	switch {
+	case c.Compositor == "jay" && s.Jay:
+		line("Sets up Jay; existing Jay configuration is kept")
+	case c.Compositor == "jay":
+		line("Installs stable Jay and sets up its native session")
 	case c.Compositor == "both" && !s.Umbriel && umbrielBuilt(s.OS):
 		line("Builds Umbriel from its source and sets iNiR up on it")
 	case c.Compositor == "both" && !s.Umbriel:

@@ -179,9 +179,9 @@ var Commands = []Command{
 		{Name: "restart", Desc: "Restart it"},
 		{Name: "status", Desc: "Whether it runs"},
 		{Name: "logs", Desc: "Its journal", Flags: []Flag{{Name: "--full", Desc: "All categories"}}}}},
-	{Name: "compositor", Desc: "Niri, Umbriel, Hyprland: where iNiR runs here", Also: "switch session", Subs: []Sub{
+	{Name: "compositor", Desc: "Niri, Umbriel, Hyprland, Jay: where iNiR runs here", Also: "switch session", Subs: []Sub{
 		{Name: "status", Desc: "What runs, what is installed, your pick"},
-		{Name: "add", Desc: "Set iNiR up on niri, umbriel or hyprland"},
+		{Name: "add", Desc: "Set iNiR up on niri, umbriel, hyprland or jay"},
 		{Name: "remove", Desc: "Leave Umbriel or Hyprland as it is"},
 		{Name: "sync", Desc: "Your Niri keys and keyboard to Umbriel and Hyprland again"}}},
 	{Name: "ipc", Desc: "Call an IPC function", Flags: withConfig()},
