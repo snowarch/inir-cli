@@ -106,6 +106,45 @@ func TestCheckVersionRaised(t *testing.T) {
 	}
 }
 
+func TestFamilyDevelopmentVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, folder, version           string
+		maintainer, development, reject bool
+	}{
+		{"local family", "families/fam", "1.0.0", true, true, false},
+		{"publication", "families/fam", "1.0.0", true, false, true},
+		{"downgrade", "families/fam", "0.9.0", true, true, true},
+		{"contributor", "families/fam", "1.0.0", false, true, true},
+		{"community item", "widgets/clock", "1.0.0", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, write := checkRepo(t)
+			file := "Panel.qml"
+			if tc.folder == "widgets/clock" {
+				file = "Clock.qml"
+			}
+			write(map[string]string{tc.folder + "/" + file: "import QtQuick\nItem { width: 2 }\n", tc.folder + "/hub.json": fmt.Sprintf(`{"version":%q}`, tc.version)})
+			if tc.development {
+				r.CheckDevelopment("origin/main", tc.maintainer)
+			} else {
+				r.Check("origin/main", tc.maintainer)
+			}
+			rejected := has(r.Errors, `raise "version"`) || has(r.Errors, "--development")
+			if rejected != tc.reject {
+				t.Fatalf("unexpected version verdict: %v", r.Errors)
+			}
+		})
+	}
+}
+
+func TestBumpsRejectsMissingBaseline(t *testing.T) {
+	r, _ := checkRepo(t)
+	r.Bumps("no-such-publication")
+	if !has(r.Errors, "publication baseline") {
+		t.Fatalf("missing baseline accepted: %v", r.Errors)
+	}
+}
+
 func TestCheckContracts(t *testing.T) {
 	r, write := checkRepo(t)
 	write(map[string]string{

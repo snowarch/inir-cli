@@ -29,6 +29,19 @@ import (
 // maintainer: the pull request comes from someone who keeps the hub (CI passes it for the repo's owner, members and
 // collaborators). Families are the desktops every install gets; only they change them.
 func (r *Repo) Check(base string, maintainer bool) []*entry {
+	return r.checkPR(base, maintainer, false)
+}
+
+// CheckDevelopment keeps every family check except the publication bump. Never use it for a PR or release.
+func (r *Repo) CheckDevelopment(base string, maintainer bool) []*entry {
+	if !maintainer {
+		r.errorf(r.Root, "--development requires --maintainer")
+		return nil
+	}
+	return r.checkPR(base, maintainer, true)
+}
+
+func (r *Repo) checkPR(base string, maintainer, development bool) []*entry {
 	since := r.git("merge-base", base, "HEAD")
 	if since == "" {
 		r.errorf(r.Root, "%s is not here: run `git fetch origin main` (or pass --base REF)", base)
@@ -88,7 +101,10 @@ func (r *Repo) Check(base string, maintainer bool) []*entry {
 	}
 
 	entries := r.Validate([]string{folder})
-	r.bumped(base, item)
+	if development && kindDir != "families" {
+		r.errorf(folder, "--development applies only to maintainer family work")
+	}
+	r.bumped(base, item, development && kindDir == "families")
 	r.contracts(folder)
 	r.itemRules(since, item)
 	return entries
@@ -192,7 +208,7 @@ func sortedKeys(m map[string]bool) []string {
 }
 
 // bumped fails an item that was in base and kept its version.
-func (r *Repo) bumped(base, item string) {
+func (r *Repo) bumped(base, item string, development bool) {
 	old := r.git("show", base+":"+item+"/hub.json")
 	if old == "" {
 		return // new item
@@ -201,7 +217,7 @@ func (r *Repo) bumped(base, item string) {
 	json.Unmarshal([]byte(old), &was)
 	b, _ := os.ReadFile(filepath.Join(r.Root, item, "hub.json"))
 	json.Unmarshal(b, &now)
-	if semverRE.MatchString(was.Version) && semverRE.MatchString(now.Version) && !buildinfo.Newer(now.Version, was.Version) {
+	if semverRE.MatchString(was.Version) && semverRE.MatchString(now.Version) && !buildinfo.Newer(now.Version, was.Version) && !(development && now.Version == was.Version) {
 		r.errorf(filepath.Join(r.Root, item, "hub.json"), `files changed: raise "version" past %s (and the same in the native file) so installed copies update`, was.Version)
 	}
 }

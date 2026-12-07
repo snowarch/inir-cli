@@ -33,7 +33,7 @@ const hubUsage = `Usage: inir hub <verb> [args] [--json]
   refresh | changed KIND                ask the running shell to read the hub again
 
 In a hub repo:
-  check [--base REF] [--maintainer]     what CI runs on a pull request: one item changed, valid, version raised,
+  check [--base REF] [--maintainer] [--development]  what CI runs on a pull request: one item changed, valid, version raised,
                                         IPC documented, every language whole, the added lines on the family's
                                         tokens, families left to their maintainers, other items in their own lane
                                         (default origin/main). Run it until it prints nothing to fix
@@ -448,7 +448,12 @@ func runHubRepo(verb string, args []string, asJSON bool) int {
 		}
 		return 0
 	case "check":
-		entries := repo.Check(flag("--base", "origin/main"), slices.Contains(args, "--maintainer"))
+		base, maintainer := flag("--base", "origin/main"), slices.Contains(args, "--maintainer")
+		check := repo.Check
+		if slices.Contains(args, "--development") {
+			check = repo.CheckDevelopment
+		}
+		entries := check(base, maintainer)
 		repo.Report()
 		if len(repo.Errors) > 0 {
 			fmt.Fprintf(os.Stderr, "%d to fix\n", len(repo.Errors))

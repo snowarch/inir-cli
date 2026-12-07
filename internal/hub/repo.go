@@ -924,8 +924,12 @@ func orNone(items []map[string]any) []map[string]any {
 
 // Bumps: every item whose files changed since base must carry a higher version than it had there.
 func (r *Repo) Bumps(base string) {
+	if r.git("rev-parse", "--verify", base+"^{commit}") == "" {
+		r.errorf(r.Root, "publication baseline %s is not available; fetch it before checking versions", base)
+		return
+	}
 	touched := map[string]bool{}
-	for _, p := range strings.Split(r.git("diff", "--name-only", base+"...HEAD"), "\n") {
+	for _, p := range strings.Split(r.git("diff", "--name-only", base, "HEAD"), "\n") {
 		parts := strings.Split(p, "/")
 		if parts[0] == "dist" {
 			r.errorf(p, "dist/ is built by CI; leave it out of the pull request")
