@@ -820,6 +820,14 @@ func (c *checker) manifest(s *step) {
 // --- 12 -----------------------------------------------------------------------
 
 func (c *checker) niriRunning(s *step) {
+	if slices.Contains(strings.Split(strings.ToLower(c.e.Getenv("XDG_CURRENT_DESKTOP")), ":"), "jay") {
+		if _, code := run(5*time.Second, "jay", "pid"); code == 0 {
+			s.pass("Jay compositor running")
+		} else {
+			s.fail("Jay session detected but its compositor did not respond")
+		}
+		return
+	}
 	// Umbriel is the other compositor iNiR runs on.
 	if sock := c.e.Getenv("UMBRIEL_SOCKET"); sock != "" && isSocket(sock) {
 		s.pass("Umbriel compositor running")

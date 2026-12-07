@@ -265,7 +265,7 @@ func (c *checker) serviceSyncChanges(asset, target string) bool {
 // none is. Mirrors compositor_units in scripts/lib/compositor.sh.
 func compositorUnits(confDir, configHome string) []string {
 	units := []string{"niri.service", "umbriel.service"}
-	if CompositorChoice(confDir) == "niri" {
+	if choice := CompositorChoice(confDir); choice == "niri" || choice == "jay" {
 		units = units[:1]
 	}
 	if _, code := run(5*time.Second, "systemctl", "--user", "cat", "rin-session.target"); code == 0 {
@@ -303,14 +303,14 @@ func HyprlandWanted(confDir, configHome string) bool {
 }
 
 // CompositorChoice is the person's pick in iNiR's config dir, the file
-// "compositor" (niri, umbriel or both), "" when nobody asked.
+// "compositor" (niri, umbriel, both or jay), "" when nobody asked.
 func CompositorChoice(confDir string) string {
 	data, err := os.ReadFile(filepath.Join(confDir, "compositor"))
 	if err != nil {
 		return ""
 	}
 	switch v := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0]); v {
-	case "niri", "umbriel", "both":
+	case "niri", "umbriel", "both", "jay":
 		return v
 	}
 	return ""
