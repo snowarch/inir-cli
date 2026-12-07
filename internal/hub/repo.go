@@ -451,7 +451,7 @@ func (r *Repo) check(folder string) *entry {
 			if b, err := os.ReadFile(file); err == nil && !strings.Contains(string(b), `"custom.`+id+`"`) {
 				r.errorf(file, `configEntryName must be "custom.%s" (the folder name)`, id)
 			}
-			families = append(families, "material", "iris")
+			families = append(families, "material", "iris", "nihil")
 		}
 		if slices.Contains(surfaces, "island") && !slices.Contains(families, "iris") {
 			families = append(families, "iris")
