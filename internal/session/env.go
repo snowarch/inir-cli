@@ -106,7 +106,9 @@ func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
 		e["XDG_DATA_DIRS"] = dirs
 	}
 	sessionEnvironment(e, sd)
-	if socket, display, ok := sd.NiriSockets(e); ok {
+	if desktopIs(e, "jay") {
+		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+	} else if socket, display, ok := sd.NiriSockets(e); ok {
 		e["NIRI_SOCKET"] = socket
 		e["WAYLAND_DISPLAY"] = display
 	}
@@ -221,8 +223,17 @@ var niriInclude = regexp.MustCompile(`(?m)^[[:space:]]*include[[:space:]]+"confi
 
 // niriAppEnvironment mirrors the app-facing values of Niri's environment block: inir.service starts from systemd,
 // not as Niri's child. Umbriel publishes its own to the user manager first.
+func desktopIs(e Env, name string) bool {
+	for _, desktop := range strings.Split(e["XDG_CURRENT_DESKTOP"], ":") {
+		if strings.EqualFold(desktop, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func niriAppEnvironment(e Env) {
-	if e["UMBRIEL_SOCKET"] != "" {
+	if e["UMBRIEL_SOCKET"] != "" || desktopIs(e, "jay") {
 		return
 	}
 	dir := filepath.Join(e.home("XDG_CONFIG_HOME", ".config"), "niri")

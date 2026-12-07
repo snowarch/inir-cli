@@ -50,6 +50,33 @@ func TestPrepareDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestPrepareJayKeepsItsPrivilegedDisplay(t *testing.T) {
+	home := t.TempDir()
+	root = t.TempDir()
+	defer func() { root = "" }()
+	niri := filepath.Join(home, ".config/niri")
+	if err := os.MkdirAll(niri, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(niri, "config.kdl"), []byte("environment {\n  QT_QPA_PLATFORM \"wrong\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := Env{"HOME": home, "XDG_RUNTIME_DIR": home, "XDG_CURRENT_DESKTOP": "Jay", "WAYLAND_DISPLAY": "wayland-1.jay", "HYPRLAND_INSTANCE_SIGNATURE": "stale"}
+	sd := &Systemd{probed: true, env: map[string]string{"WAYLAND_DISPLAY": "wayland-2", "NIRI_SOCKET": "/stale/niri.sock", "UMBRIEL_SOCKET": "/stale/umbriel.sock"}}
+	Prepare(e, "/nonexistent/qs", home, "/bin/inir", "/l/inir", sd)
+	if e.Get("WAYLAND_DISPLAY") != "wayland-1.jay" {
+		t.Fatalf("Jay display was replaced: %q", e.Get("WAYLAND_DISPLAY"))
+	}
+	for _, key := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
+		if e.Has(key) {
+			t.Errorf("stale %s reached Jay", key)
+		}
+	}
+	if e.Get("QT_QPA_PLATFORM") == "wrong" {
+		t.Error("Niri configuration leaked into Jay")
+	}
+}
+
 func TestGPUPolicyPinsTheIGPU(t *testing.T) {
 	home := t.TempDir()
 	root = t.TempDir()
