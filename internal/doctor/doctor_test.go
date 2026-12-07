@@ -125,15 +125,92 @@ func TestStateDirectoriesAndManifest(t *testing.T) {
 
 func TestVersionTracking(t *testing.T) {
 	e, c := fixture(t)
+	file := filepath.Join(e.ConfDir, "version.json")
+	runtime := filepath.Join(e.RuntimeDir, "version.json")
+	want(t, "no installed identity", checkStep(c, 9), StatusFail)
+	record := `{"version":"2.34.0","commit":"abc","installMode":"repo-copy","repoPath":"/other","custom":true}`
+	write(t, runtime, record, 0o644)
+	legacy := filepath.Join(e.ConfigHome, "illogical-impulse", "version.json")
+	write(t, legacy, `{"version":"2.0.0","commit":"old"}`, 0o644)
 	want(t, "missing", checkStep(c, 9), StatusFixable)
-	write(t, filepath.Join(e.ConfDir, "version.json"), `{"version": "2.34.0"}`, 0o644)
+	if r := mendStep(c, 9); r.Status != StatusFixed || !sameContent(file, runtime) {
+		t.Fatalf("runtime metadata not restored: %+v", r)
+	}
+	write(t, file, `{"version": "2.34.0"}`, 0o644)
 	s := checkStep(c, 9)
 	want(t, "incomplete", s, StatusFixable)
-	if s.lines[0].Fix != "Repaired incomplete version tracking" {
+	if s.lines[0].Fix != "Repaired version tracking from runtime metadata" {
 		t.Errorf("fix text %q", s.lines[0].Fix)
 	}
-	write(t, filepath.Join(e.ConfDir, "version.json"), `{"version": "2.34.0", "commit": "abc"}`, 0o644)
+	if r := mendStep(c, 9); r.Status != StatusFixed || !sameContent(file, runtime) {
+		t.Fatalf("incomplete metadata not repaired: %+v", r)
+	}
+	if backups, _ := filepath.Glob(file + ".bak-*"); len(backups) != 1 {
+		t.Fatal("incomplete record was not kept")
+	}
 	want(t, "complete", checkStep(c, 9), StatusPass)
+	// The old path is a valid source for a missing record; migration
+	// preserves its complete content, including fields not known to Doctor.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(runtime); err != nil {
+		t.Fatal(err)
+	}
+	write(t, legacy, record, 0o644)
+	if r := mendStep(c, 9); r.Status != StatusFixed || !sameContent(file, legacy) {
+		t.Fatalf("legacy record not migrated: %+v", r)
+	}
+}
+
+func TestVersionTrackingRefusesChangedEvidence(t *testing.T) {
+	e, c := fixture(t)
+	file := filepath.Join(e.ConfDir, "version.json")
+	runtime := filepath.Join(e.RuntimeDir, "version.json")
+	write(t, runtime, `{"version":"2.34.0","commit":"abc"}`, 0o644)
+	s := checkStep(c, 9)
+	write(t, runtime, `{"version":"2.35.0","commit":"def"}`, 0o644)
+	if err := s.lines[0].mend(); err == nil || exists(file) {
+		t.Fatal("changed source was accepted")
+	}
+	s = checkStep(c, 9)
+	write(t, file, `{"version":"2.36.0","commit":"ghi"}`, 0o644)
+	if err := s.lines[0].mend(); err == nil {
+		t.Fatal("overwrote a concurrent installation record")
+	}
+	var record map[string]any
+	if !readJSON(file, &record) || record["commit"] != "ghi" {
+		t.Fatal("concurrent installation record was lost")
+	}
+}
+
+func TestVersionTrackingLinkedCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	e, c := fixture(t)
+	repo := e.RuntimeDir
+	write(t, filepath.Join(repo, "setup"), "#!/bin/sh\n", 0o755)
+	write(t, filepath.Join(repo, "VERSION"), "2.34.0\n", 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v %s", err, out)
+		}
+	}
+	// A different checkout must never be used to invent the installed commit.
+	e.RepoRoot = repo
+	e.RuntimeDir = filepath.Join(e.Home, "copied-runtime")
+	write(t, filepath.Join(e.RuntimeDir, "shell.qml"), "", 0o644)
+	want(t, "unidentified copy", checkStep(c, 9), StatusFail)
+	e.RuntimeDir = repo
+	if r := mendStep(c, 9); r.Status != StatusFixed {
+		t.Fatalf("linked checkout not repaired: %+v", r)
+	}
+	v := e.Version()
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "--short", "HEAD").Output()
+	if err != nil || v.Field("commit") != strings.TrimSpace(string(head)) || v.Field("version") != "2.34.0" || v.InstallMode() != "repo-link" || v.UpdateStrategy() != "repo-setup" {
+		t.Fatalf("wrong linked identity: %+v", v)
+	}
 }
 
 func TestWallpapers(t *testing.T) {
@@ -427,5 +504,138 @@ func TestHyprlandWantedKeepsAPersonsOwnConfig(t *testing.T) {
 	os.WriteFile(filepath.Join(conf, "hyprland-off"), []byte("off\n"), 0o644)
 	if HyprlandWanted(conf, home) {
 		t.Error("turned off with 'inir compositor remove hyprland': not wanted")
+	}
+}
+
+func TestNativeFilesystemRepairs(t *testing.T) {
+	e, c := fixture(t)
+	e.SetupDir = e.RuntimeDir
+	// An installed modern setup must not be invoked for native repairs.
+	marker := filepath.Join(e.Home, "bash-called")
+	write(t, filepath.Join(e.SetupDir, "sdata/lib/doctor.sh"), "_doctor_wants() { :; }\n", 0o644)
+	write(t, filepath.Join(e.SetupDir, "setup"), "#!/bin/sh\ntouch '"+marker+"'\nexit 1\n", 0o755)
+	script := filepath.Join(e.RuntimeDir, "scripts", "private.sh")
+	write(t, script, "#!/bin/sh\n", 0o600)
+	external := filepath.Join(e.Home, "external.sh")
+	write(t, external, "", 0o644)
+	if err := os.Symlink(external, filepath.Join(e.RuntimeDir, "scripts", "linked.sh")); err != nil {
+		t.Fatal(err)
+	}
+	// Only the chosen repairs run; a second run is a no-op.
+	r := Run(e, Options{Fix: true, Yes: true, Only: []int{5, 8}})
+	if !r.OK() || len(r.Steps) != 2 || r.Steps[0].Status != StatusFixed || r.Steps[1].Status != StatusFixed {
+		t.Fatalf("native repairs: %+v", r)
+	}
+	if exists(marker) {
+		t.Fatal("native repair invoked Bash")
+	}
+	for path, want := range map[string]os.FileMode{script: 0o700, external: 0o644} {
+		st, err := os.Stat(path)
+		if err != nil || st.Mode().Perm() != want {
+			t.Fatalf("unexpected permission change: %s %v %v", path, st, err)
+		}
+	}
+	want(t, "script repaired", checkStep(c, 5), StatusPass)
+	want(t, "directories repaired", checkStep(c, 8), StatusPass)
+	r = Run(e, Options{Fix: true, Yes: true, Only: []int{5, 8}})
+	if !r.OK() || r.Summary.Fixed != 0 || exists(marker) {
+		t.Fatalf("not idempotent: %+v", r)
+	}
+}
+
+func TestScriptRepairRefusesReplacedFile(t *testing.T) {
+	e, c := fixture(t)
+	script := filepath.Join(e.RuntimeDir, "scripts", "bad.sh")
+	write(t, script, "old", 0o644)
+	st := checkStep(c, 5)
+	want(t, "initial", st, StatusFixable)
+	if err := os.Rename(script, script+".old"); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(e.Home, "external.sh")
+	write(t, external, "new", 0o644)
+	if err := os.Symlink(external, script); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.lines[0].mend(); err == nil {
+		t.Fatal("followed a replaced script link")
+	}
+	info, err := os.Stat(external)
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatal("changed the external file")
+	}
+	if err := os.Remove(script); err != nil {
+		t.Fatal(err)
+	}
+	write(t, script, "replacement", 0o644)
+	if err := st.lines[0].mend(); err == nil {
+		t.Fatal("changed a different inode")
+	}
+}
+
+func TestNativeRepairFailureAndPackageOwnership(t *testing.T) {
+	e, c := fixture(t)
+	write(t, filepath.Join(e.CacheHome, "quickshell"), "not a directory", 0o600)
+	if r := mendStep(c, 8); r.Status != StatusFail {
+		t.Fatalf("directory obstruction reported repaired: %+v", r)
+	}
+	script := filepath.Join(e.RuntimeDir, "scripts", "bad.sh")
+	write(t, script, "", 0o644)
+	write(t, filepath.Join(e.RuntimeDir, "version.json"), `{"installMode":"package-managed","updateStrategy":"package-manager"}`, 0o644)
+	st := checkStep(c, 5)
+	want(t, "externally managed script", st, StatusFail)
+	for _, l := range st.lines {
+		if l.mend != nil {
+			t.Fatal("offered to chmod a package-managed script")
+		}
+	}
+}
+
+func TestRepairMustResolveProblem(t *testing.T) {
+	e, c := fixture(t)
+	st := Step{N: 5, ID: "x", Title: "Checking x", check: func(_ *checker, s *step) {
+		s.mend("still broken", "Fixed x", func() error { return nil })
+	}}
+	r := c.repair(st, c.look(st), Options{})
+	if r.Status != StatusFail || slices.ContainsFunc(r.Lines, func(l Line) bool { return l.Level == LevelFixed }) {
+		t.Fatalf("successful no-op was reported fixed: %+v", r)
+	}
+	// Old Bash repairs must also be checked rather than trusted.
+	e.SetupDir = e.RuntimeDir
+	write(t, filepath.Join(e.SetupDir, "sdata/lib/doctor.sh"), "_doctor_wants() { :; }\n", 0o644)
+	st.Fixer = true
+	st.check = func(_ *checker, s *step) { s.fixable("still broken", "Fixed x") }
+	for _, status := range []string{"fixed", "pass"} {
+		write(t, filepath.Join(e.SetupDir, "setup"), "#!/bin/sh\nfor arg; do case \"$arg\" in --report=*) printf '5 "+status+"\\n' > \"${arg#--report=}\";; esac; done\n", 0o755)
+		r = c.repair(st, c.look(st), Options{})
+		if r.Status != StatusFail || slices.ContainsFunc(r.Lines, func(l Line) bool { return l.Level == LevelFixed }) {
+			t.Fatalf("Bash %s masked unresolved repair: %+v", status, r)
+		}
+	}
+}
+
+func TestSelectiveRepairsNeverRunLegacyWholeDoctor(t *testing.T) {
+	e, _ := fixture(t)
+	e.SetupDir = e.RuntimeDir
+	marker := filepath.Join(e.Home, "whole-doctor")
+	write(t, filepath.Join(e.SetupDir, "setup"), "#!/bin/sh\ntouch '"+marker+"'\n", 0o755)
+	r := Run(e, Options{Fix: true, Only: []int{8}})
+	if !r.OK() || r.Steps[0].Status != StatusFixed || exists(marker) {
+		t.Fatalf("native repair on old setup: %+v", r)
+	}
+	// A selected step that still needs Bash must fail safely, not run the
+	// entire legacy doctor under an unrecognized --only flag.
+	r = Run(e, Options{Fix: true, Only: []int{10}})
+	if r.OK() || exists(marker) {
+		t.Fatalf("legacy repair exceeded the selected scope: %+v", r)
+	}
+}
+
+func TestUnresolvedFixableReportFailsInBothModes(t *testing.T) {
+	for _, mode := range []string{"check", "fix"} {
+		r := &Report{Mode: mode, Steps: []StepResult{{Status: StatusFixable}}}
+		if r.OK() {
+			t.Fatalf("%s reported unresolved repairs as success", mode)
+		}
 	}
 }

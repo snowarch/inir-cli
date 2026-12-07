@@ -200,6 +200,28 @@ func (s spawn) turnOff() error {
 	return replaceFile(s.file, []byte(strings.Join(all, "\n")))
 }
 
+// Change only the regular file inspected by Doctor, not a link or a
+// replacement that appeared between diagnosis and repair.
+func makeExecutable(path string, expected os.FileInfo) error {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(expected, info) {
+		return fmt.Errorf("%s changed meanwhile", path)
+	}
+	// Preserve read/write bits and grant execution only to classes
+	// that can already read the script.
+	mode := info.Mode()
+	return f.Chmod(mode | (mode.Perm()&0o444)>>2)
+}
+
 // keepCopy leaves a dated copy beside a file that is about to change.
 func keepCopy(path string) error {
 	data, err := os.ReadFile(path)

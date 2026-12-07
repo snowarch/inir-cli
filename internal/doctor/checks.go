@@ -35,11 +35,11 @@ var Steps = []Step{
 	{2, "fonts", "Checking fonts", true, (*checker).fonts},
 	{3, "repo", "Checking repo checkout", false, (*checker).repo},
 	{4, "critical-files", "Checking critical files", false, (*checker).criticalFiles},
-	{5, "script-permissions", "Checking script permissions", true, (*checker).scriptPermissions},
+	{5, "script-permissions", "Checking script permissions", false, (*checker).scriptPermissions},
 	{6, "launcher", "Checking launcher", true, (*checker).launcher},
 	{7, "user-config", "Checking user config", false, (*checker).userConfig},
-	{8, "state-directories", "Checking state directories", true, (*checker).stateDirectories},
-	{9, "version-tracking", "Checking version tracking", true, (*checker).versionTracking},
+	{8, "state-directories", "Checking state directories", false, (*checker).stateDirectories},
+	{9, "version-tracking", "Checking version tracking", false, (*checker).versionTracking},
 	{10, "manifest", "Checking file manifest", true, (*checker).manifest},
 	{11, "service", "Checking user service", true, (*checker).service},
 	{12, "niri", "Checking the compositor", true, (*checker).niriRunning},
@@ -627,24 +627,48 @@ func (c *checker) scriptPermissions(s *step) {
 	if !isDir(scripts) {
 		return
 	}
-	bad := 0
-	filepath.WalkDir(scripts, func(p string, d fs.DirEntry, err error) error {
+	type scriptFile struct {
+		path string
+		info fs.FileInfo
+	}
+	var bad []scriptFile
+	err := filepath.WalkDir(scripts, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		name := d.Name()
 		script := strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".fish") ||
 			(strings.HasSuffix(name, ".py") && !matchGlob("test-*.py", name))
-		if script && !accessX(p) {
-			bad++
+		if script && d.Type().IsRegular() && !accessX(p) {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			bad = append(bad, scriptFile{p, info})
 		}
 		return nil
 	})
-	if bad > 0 {
-		s.fixable(fmt.Sprintf("%d script(s) not executable", bad), fmt.Sprintf("Fixed permissions on %d script(s)", bad))
-	} else {
-		s.pass("Script permissions OK")
+	if err != nil {
+		s.fail("Could not inspect script permissions: " + err.Error())
+		return
 	}
+	if len(bad) == 0 {
+		s.pass("Script permissions OK")
+		return
+	}
+	if c.e.Version().UpdateStrategy() == "package-manager" {
+		s.fail("Packaged scripts are not executable")
+		s.hint("Reinstall the iNiR shell package")
+		return
+	}
+	s.mend(fmt.Sprintf("%d script(s) not executable", len(bad)), fmt.Sprintf("Fixed permissions on %d script(s)", len(bad)), func() error {
+		for _, f := range bad {
+			if err := makeExecutable(f.path, f.info); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // --- 6 ------------------------------------------------------------------------
@@ -753,54 +777,6 @@ func (c *checker) desktopIntegrationStale() bool {
 // --- 7, 8 ---------------------------------------------------------------------
 
 // --- 9, 10 --------------------------------------------------------------------
-
-// coreMetadata is version_file_has_core_metadata: jq reads the fields, and
-// without jq two greps look for them.
-func (c *checker) coreMetadata(path string) bool {
-	if !c.jq {
-		data, err := os.ReadFile(path)
-		return err == nil && regexp.MustCompile(`"version"[[:space:]]*:[[:space:]]*"[^"]+"`).Match(data) &&
-			regexp.MustCompile(`"commit"[[:space:]]*:[[:space:]]*"[^"]+"`).Match(data)
-	}
-	var m map[string]any
-	return readJSON(path, &m) && firstString(m, "version") != "" && firstString(m, "commit") != ""
-}
-
-func (c *checker) versionTracking(s *step) {
-	file := filepath.Join(c.e.ConfDir, "version.json")
-	legacy := filepath.Join(c.e.ConfigHome, "illogical-impulse", "version.json")
-	marker := filepath.Join(c.e.ConfDir, "installed_true")
-	runtimeFile := ""
-	if c.e.RuntimeDir != "" {
-		runtimeFile = filepath.Join(c.e.RuntimeDir, "version.json")
-	}
-	effective := file
-	if !isFile(file) && isFile(legacy) {
-		s.fixable("Version tracking only in the legacy config directory", "Migrated version tracking to active config directory")
-		effective = legacy
-	}
-	repair := ""
-	switch {
-	case isFile(marker) && isFile(effective) && !c.coreMetadata(effective):
-		repair = "incomplete"
-	case isFile(marker) && !isFile(effective):
-		repair = "missing"
-	}
-	switch {
-	case repair == "":
-		s.pass("Version tracking OK")
-	case isFile(runtimeFile) && c.coreMetadata(runtimeFile):
-		if repair == "incomplete" {
-			s.fixable("Version tracking incomplete", "Repaired version tracking from runtime metadata")
-		} else {
-			s.fixable("Version tracking missing", "Created version tracking from runtime metadata")
-		}
-	case repair == "incomplete":
-		s.fixable("Version tracking incomplete", "Repaired incomplete version tracking")
-	default:
-		s.fixable("Version tracking missing", "Created version tracking")
-	}
-}
 
 func (c *checker) manifest(s *step) {
 	target, ok := c.runtimeOr(s, "File manifest")

@@ -86,7 +86,7 @@ func (r *Report) count() {
 // OK is the exit status: the bash doctor fails when anything failed.
 func (r *Report) OK() bool {
 	for _, s := range r.Steps {
-		if s.Status == StatusFail || (r.Mode == "check" && s.Status == StatusFixable) {
+		if s.Status == StatusFail || s.Status == StatusFixable {
 			return false
 		}
 	}

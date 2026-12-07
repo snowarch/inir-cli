@@ -19,14 +19,21 @@ import (
 // --- 8 ------------------------------------------------------------------------
 
 func (c *checker) stateDirectories(s *step) {
-	created := 0
+	var missing []string
 	for _, d := range []string{filepath.Join(c.e.StateHome, "quickshell", "user"), filepath.Join(c.e.CacheHome, "quickshell"), c.e.ConfDir} {
 		if !isDir(d) {
-			created++
+			missing = append(missing, d)
 		}
 	}
-	if created > 0 {
-		s.fixable(fmt.Sprintf("%d state directory(ies) missing", created), fmt.Sprintf("Created %d directory(ies)", created))
+	if len(missing) > 0 {
+		s.mend(fmt.Sprintf("%d state directory(ies) missing", len(missing)), fmt.Sprintf("Created %d directory(ies)", len(missing)), func() error {
+			for _, dir := range missing {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	} else {
 		s.pass("State directories exist")
 	}

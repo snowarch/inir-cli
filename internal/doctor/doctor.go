@@ -75,7 +75,7 @@ func Run(e *Env, o Options) *Report {
 	if o.Fix {
 		r.Mode = "fix"
 	}
-	if o.Fix && !c.bashDoctorTakesSteps() {
+	if o.Fix && len(o.Only) == 0 && !c.bashDoctorTakesSteps() && isExec(filepath.Join(c.e.SetupDir, "setup")) {
 		// A shell from before `setup doctor --only`: its doctor runs whole, once, as
 		// it always did, and the report is what Go sees afterwards.
 		c.bashWholeDoctor(o)
@@ -120,6 +120,7 @@ func Run(e *Env, o Options) *Report {
 func (c *checker) repair(st Step, before StepResult, o Options) StepResult {
 	var fixed, broken []Line
 	settled := map[string]bool{}
+	var repaired []Line
 	now := before
 	status := Status("")
 	if st.Fixer && needsBash(before) {
@@ -132,8 +133,7 @@ func (c *checker) repair(st Step, before StepResult, o Options) StepResult {
 		if said == StatusFixed {
 			for _, l := range before.Lines {
 				if l.Level == LevelFixable && l.mend == nil {
-					fixed = append(fixed, Line{Level: LevelFixed, Text: l.Fix})
-					settled[l.Text] = true
+					repaired = append(repaired, l)
 				}
 			}
 		}
@@ -144,23 +144,38 @@ func (c *checker) repair(st Step, before StepResult, o Options) StepResult {
 			continue
 		}
 		mended = true
-		settled[l.Text] = true
 		if err := l.mend(); err != nil {
+			settled[l.Text] = true
 			broken = append(broken, Line{Level: LevelFail, Text: l.Text}, Line{Level: LevelHint, Text: err.Error()})
 		} else {
-			fixed = append(fixed, Line{Level: LevelFixed, Text: l.Fix})
+			repaired = append(repaired, l)
 		}
 	}
 	if mended {
 		now = c.look(st)
+	}
+	// A successful command is not evidence that the problem disappeared.
+	// In particular the old Bash doctor may report "fixed" unconditionally.
+	for _, done := range repaired {
+		persists := false
+		for _, l := range now.Lines {
+			if l.Text == done.Text && (l.Level == LevelFail || l.Level == LevelFixable) {
+				persists = true
+				break
+			}
+		}
+		if persists {
+			settled[done.Text] = true
+			broken = append(broken, Line{Level: LevelFail, Text: done.Text}, Line{Level: LevelHint, Text: "Repair did not resolve the problem"})
+		} else {
+			fixed = append(fixed, Line{Level: LevelFixed, Text: done.Fix})
+		}
 	}
 	lines := append(fixed, broken...)
 	for _, l := range now.Lines {
 		switch {
 		case settled[l.Text], l.Level == LevelPass && len(lines) > 0:
 			continue
-		case l.Level == LevelFixable && status == StatusPass:
-			l = Line{Level: LevelWarn, Text: l.Text}
 		case l.Level == LevelFixable:
 			l = Line{Level: LevelFail, Text: l.Text}
 		}
@@ -225,7 +240,9 @@ func (c *checker) bashWholeDoctor(o Options) {
 // ask for a password, so it runs in the open; the others are shown only when
 // the repair fails.
 func (c *checker) bashStep(n int, o Options) (Status, bool) {
-	if !isExec(filepath.Join(c.e.SetupDir, "setup")) {
+	// An old setup without selective repairs could run its entire doctor
+	// despite --only. Never broaden an explicitly selected repair.
+	if !c.bashDoctorTakesSteps() || !isExec(filepath.Join(c.e.SetupDir, "setup")) {
 		return "", false
 	}
 	report, err := os.CreateTemp("", "inir-doctor-report.*")

@@ -1,7 +1,7 @@
 // Package doctor checks an iNiR install the way setup's doctor does
-// (sdata/lib/doctor.sh), step for step and with the same verdicts, without
-// changing anything. Repairs stay with the bash doctor: Run asks it for the
-// steps that failed (`setup doctor --only=N`), so they are the same code.
+// (sdata/lib/doctor.sh), step for step. Check-only runs change nothing.
+// Repairs are native where possible; the remaining setup helpers are
+// delegated by step number.
 package doctor
 
 import (
