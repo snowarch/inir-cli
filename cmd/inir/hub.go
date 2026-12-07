@@ -144,6 +144,12 @@ func usageErr(format string, a ...any) error {
 func hubClient(verb string, args []string, asJSON bool) (int, error) {
 	env := hub.Default()
 	switch verb {
+	case "status", "sources", "sync", "list", "search", "info":
+		if err := env.CheckState(); err != nil {
+			return 0, err
+		}
+	}
+	switch verb {
 	case "status", "sources", "sync":
 		maxAge := hub.DefaultMaxAge
 		if verb == "sync" {

@@ -424,11 +424,25 @@ func writeAtomic(p string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(p), ".hub-write-")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(0o644)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), p)
 }
 
 func (e *Env) syncSource(source string) Source {
@@ -485,6 +499,7 @@ func join(base, ref string) string {
 
 func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 	var items []Item
+	records := e.records()
 	seen := map[string]int{}
 	var states []Source
 	now := time.Now().Unix()
@@ -523,11 +538,14 @@ func (e *Env) Catalogue(maxAge time.Duration) ([]Item, []Source) {
 			if !ok || !validID(kind, id) || !semverRE.MatchString(str(raw, "version")) {
 				continue
 			}
-			at, listed := seen[id]
-			if listed && (source != Prerelease || !buildinfo.Newer(str(raw, "version"), str(items[at], "version"))) {
+			if r, installed := records[id]; installed && !sameOrigin(r, kindName, source) {
 				continue
 			}
-			if kind.Plugin && (early || !validProvides(str(raw, "provides"))) {
+			at, listed := seen[id]
+			if listed && (source != Prerelease || str(items[at], "source") != Official || str(items[at], "kind") != kindName || !buildinfo.Newer(str(raw, "version"), str(items[at], "version"))) {
+				continue
+			}
+			if kind.Plugin && (early || slices.Contains(baseModules, id) || str(raw, "provides") != "modules/"+id || !validProvides(str(raw, "provides"))) {
 				continue
 			}
 			item := Item{}
@@ -578,28 +596,47 @@ type Record struct {
 }
 
 func (e *Env) records() map[string]Record {
+	out, _ := e.loadRecords()
+	return out
+}
+
+func (e *Env) loadRecords() (map[string]Record, error) {
 	out := map[string]Record{}
 	b, err := os.ReadFile(filepath.Join(e.State, "installed.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
 	if err != nil {
-		return out
+		return out, err
 	}
 	var file struct {
-		Items map[string]json.RawMessage `json:"items"`
+		Schema int                        `json:"schema"`
+		Items  map[string]json.RawMessage `json:"items"`
 	}
-	if json.Unmarshal(b, &file) != nil {
-		return out
+	if json.Unmarshal(b, &file) != nil || file.Schema != 1 || file.Items == nil {
+		return out, fail(ExitIntegrity, "Hub installed.json is unreadable or has an unsupported schema; preserved without changes")
 	}
 	for id, raw := range file.Items {
-		// A hand-edited record without a kind or version is dropped, not a crash later on.
 		var r Record
-		if json.Unmarshal(raw, &r) != nil || r.Version == "" {
-			continue
+		if json.Unmarshal(raw, &r) != nil || !semverRE.MatchString(r.Version) {
+			return nil, fail(ExitIntegrity, "Hub installed.json has an invalid record for %q; preserved without changes", id)
 		}
-		if k, ok := KindOf(r.Kind); ok && validID(k, id) {
-			out[id] = r
+		if k, ok := KindOf(r.Kind); !ok || !validID(k, id) || (k.Plugin && slices.Contains(baseModules, id)) || (r.Provides != "" && (!k.Plugin || r.Provides != "modules/"+id)) {
+			return nil, fail(ExitIntegrity, "Hub installed.json has an invalid identity for %q; preserved without changes", id)
 		}
+		out[id] = r
 	}
-	return out
+	return out, nil
+}
+
+func sameOrigin(r Record, kind, source string) bool {
+	if r.Kind != kind {
+		return false
+	}
+	if r.Source == "" || r.Source == source {
+		return true
+	}
+	return (r.Source == Official || r.Source == Prerelease) && (source == Official || source == Prerelease)
 }
 
 func (e *Env) saveRecords(records map[string]Record) error {
@@ -622,7 +659,16 @@ func (e *Env) lock() (func(), error) {
 		f.Close()
 		return nil, err
 	}
-	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+	unlock := func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
+	if _, err := e.loadRecords(); err != nil {
+		unlock()
+		return nil, err
+	}
+	if err := e.recoverTransaction(); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 // linkTaken: something at a plugin's shell path that is not this hub's link to it.
@@ -664,7 +710,7 @@ func (e *Env) Annotate(items []Item) []Item {
 		}
 		item["compatible"] = str(item, "minInir") == "" || !buildinfo.Newer(str(item, "minInir"), current)
 		k, _ := KindOf(kind)
-		item["conflict"] = !ok && (e.present(kind, id) || (k.Plugin && e.linkTaken(id, str(item, "provides"))))
+		item["conflict"] = (ok && !sameOrigin(r, kind, str(item, "source"))) || (!ok && e.present(kind, id)) || (k.Plugin && e.linkTaken(id, str(item, "provides")))
 	}
 	var ids []string
 	for id := range records {
@@ -684,7 +730,7 @@ func (e *Env) Annotate(items []Item) []Item {
 			"version": r.Version, "installed": r.Version, "update": false, "news": []any{}, "compatible": true, "conflict": false,
 			"orphan": true, "blocked": "", "installedBlocked": e.pulledFor(r.Source, id, r.Version),
 			"authors": []any{}, "tags": []any{}, "permissions": []any{}, "families": []any{},
-			"surfaces": []any{}, "previewUrl": "", "source": r.Source})
+			"surfaces": []any{}, "previewUrl": "", "source": r.Source, "provides": r.Provides})
 	}
 	return items
 }
@@ -732,7 +778,7 @@ func find(id string, items []Item) (Item, error) {
 func Updates(items []Item) int {
 	n := 0
 	for _, item := range items {
-		if item["update"] == true && item["compatible"] == true && str(item, "blocked") == "" {
+		if item["update"] == true && item["compatible"] == true && item["conflict"] != true && str(item, "blocked") == "" {
 			n++
 		}
 	}
@@ -826,7 +872,7 @@ func (e *Env) download(item Item, kind Kind) ([]byte, error) {
 	return data, nil
 }
 
-func (e *Env) place(item Item, kind Kind, data []byte) (string, error) {
+func (e *Env) place(item Item, kind Kind, data []byte, records map[string]Record, after Record) (string, error) {
 	id := str(item, "id")
 	target := e.target(kind.Name, id)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -836,7 +882,11 @@ func (e *Env) place(item Item, kind Kind, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() {
+		if !exists(e.transactionPath()) {
+			os.RemoveAll(tmp)
+		}
+	}()
 	staging := filepath.Join(tmp, "item")
 	if err := os.Mkdir(staging, 0o755); err != nil {
 		return "", err
@@ -846,41 +896,35 @@ func (e *Env) place(item Item, kind Kind, data []byte) (string, error) {
 	}
 	// Refuse a file iNiR could not read.
 	native := filepath.Join(staging, kind.Native)
-	if kind.Name == "theme" || kind.Name == "iris-theme" || kind.Plugin {
-		b, err := os.ReadFile(native)
-		var v map[string]any
-		if err != nil || json.Unmarshal(b, &v) != nil {
-			return "", fail(ExitIntegrity, "%s: package has no readable %s", id, kind.Native)
-		}
+	b, err := os.ReadFile(native)
+	var v map[string]any
+	if err != nil || json.Unmarshal(b, &v) != nil || v == nil {
+		return "", fail(ExitIntegrity, "%s: package has no readable %s", id, kind.Native)
 	}
-	if kind.Name == "theme" || kind.Name == "iris-theme" {
-		return target, os.Rename(native, target)
+	if kind.Name != "theme" && kind.Name != "iris-theme" && str(v, "version") != after.Version {
+		return "", fail(ExitIntegrity, "%s: package version differs from the catalogue", id)
+	}
+	if (kind.Plugin || kind.Name == "webapp" || kind.Name == "iris-theme") && str(v, "id") != id {
+		return "", fail(ExitIntegrity, "%s: package id differs from the catalogue", id)
 	}
 	if kind.Plugin {
+		if provides := str(v, "provides"); str(v, "kind") != kind.Name || (provides != "" && provides != "modules/"+id) {
+			return "", fail(ExitIntegrity, "%s: package plugin identity differs from the catalogue", id)
+		}
+		if e.linkTaken(id, str(item, "provides")) {
+			return "", fail(ExitConflict, "%s has a local link or directory; iNiR leaves it alone", id)
+		}
 		if err := e.canLink(id, str(item, "provides")); err != nil {
 			return "", err
 		}
 	}
-	old := filepath.Join(tmp, "old")
-	if exists(target) {
-		if err := os.Rename(target, old); err != nil {
-			return "", err
-		}
-	}
-	if err := os.Rename(staging, target); err != nil {
-		if exists(old) {
-			os.Rename(old, target)
-		}
+	after.Path = target
+	t, err := e.beginTransaction(id, kind, tmp, records, &after)
+	if err != nil {
 		return "", err
 	}
-	if kind.Plugin {
-		if err := e.link(id, str(item, "provides"), target); err != nil {
-			os.RemoveAll(target)
-			if exists(old) {
-				os.Rename(old, target)
-			}
-			return "", err
-		}
+	if err := e.applyTransaction(t, records, e.saveRecords); err != nil {
+		return "", err
 	}
 	return target, nil
 }
@@ -1068,7 +1112,7 @@ func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 			return results, fail(ExitUnknown, "%s is no longer listed in any hub source; remove it with: inir hub remove %s", id, id)
 		case item["conflict"] == true:
 			at := e.target(kind.Name, id)
-			if kind.Plugin && !exists(at) {
+			if kind.Plugin && e.linkTaken(id, str(item, "provides")) {
 				at = filepath.Join(e.Shell, str(item, "provides"))
 			}
 			return results, fail(ExitConflict, "%s already exists and was not installed from the hub; rename or remove it first", at)
@@ -1103,18 +1147,15 @@ func (e *Env) install(ids []string, items []Item) ([]Result, error) {
 		if err != nil {
 			return results, err
 		}
-		at, err := e.place(item, kind, data)
+		after := Record{Kind: kind.Name, Version: str(item, "version"), SHA256: str(item, "sha256"),
+			Source: str(item, "source"), Name: str(item, "name"), Installed: time.Now().Format(time.RFC3339Nano),
+			Provides: str(item, "provides"), Requires: strs(item, "requires")}
+		at, err := e.place(item, kind, data, records, after)
 		if err != nil {
 			return results, err
 		}
 		if kind.Plugin {
 			e.applyColours(id, str(item, "provides"))
-		}
-		records[id] = Record{Kind: kind.Name, Version: str(item, "version"), SHA256: str(item, "sha256"),
-			Source: str(item, "source"), Name: str(item, "name"), Path: at, Installed: time.Now().Format("2006-01-02T15:04:05"),
-			Provides: str(item, "provides"), Requires: strs(item, "requires")}
-		if err := e.saveRecords(records); err != nil {
-			return results, err
 		}
 		results = append(results, Result{ID: id, Kind: kind.Name, Version: str(item, "version"), Changed: true, From: from, Path: at})
 	}
@@ -1200,7 +1241,7 @@ func (e *Env) LinkLocal(dirs []string) ([]Result, error) {
 		if native.Provides == "" {
 			native.Provides = "modules/" + native.ID
 		}
-		if !validProvides(native.Provides) {
+		if native.Provides != "modules/"+native.ID || slices.Contains(baseModules, native.ID) || !validProvides(native.Provides) {
 			return results, fail(ExitError, "%s: \"provides\" is where it lives in the shell, e.g. \"modules/%s\"", dir, native.ID)
 		}
 		if err := e.link(native.ID, native.Provides, abs); err != nil {
@@ -1222,7 +1263,7 @@ func (e *Env) Update(ids []string) ([]Result, error) {
 	items := e.Annotate(raw)
 	if len(ids) == 0 {
 		for _, item := range items {
-			if item["update"] == true && item["compatible"] == true && str(item, "blocked") == "" {
+			if item["update"] == true && item["compatible"] == true && item["conflict"] != true && str(item, "blocked") == "" {
 				ids = append(ids, str(item, "id"))
 			}
 		}
@@ -1249,18 +1290,7 @@ func (e *Env) Remove(ids []string) ([]Result, error) {
 				return results, fail(ExitError, "%s needs %s: remove %s first", other, id, other)
 			}
 		}
-		if r.Provides != "" && e.Shell != "" {
-			at := filepath.Join(e.Shell, r.Provides)
-			if dest, err := os.Readlink(at); err == nil && dest == e.target(r.Kind, id) {
-				os.Remove(at)
-				e.refreshShellFiles()
-			}
-		}
-		if err := os.RemoveAll(e.target(r.Kind, id)); err != nil {
-			return results, err
-		}
-		delete(records, id)
-		if err := e.saveRecords(records); err != nil {
+		if err := e.removeItem(id, r, records); err != nil {
 			return results, err
 		}
 		results = append(results, Result{ID: id, Kind: r.Kind, Removed: true})

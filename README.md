@@ -27,6 +27,10 @@ It is the front door: what it knows it does itself, and every other command goes
   the tools the hub repo runs on itself (`new`, `check`, `validate`, `audit`, `bumps`,
   `build`, `submit`). `inir hub check` is what a pull request must pass, run on the
   author's machine first.
+  Development clients preserve the installed item's source and kind, protect local development links,
+  and recover interrupted per-item installs, updates and removals from the pending transaction on the
+  next Hub command. Package identity and checksum must agree with the catalogue. User configuration
+  outside package directories is not rewritten. These changes remain in development until a CLI release ships them.
 - **Packages**: `inir deps plan [--distro D] [--no-audio ...] [--json]` reads the shell's
   `sdata/deps.toml` (what iNiR installs per distro and install group) and prints the packages,
   AUR packages and providers a full install would use; `inir deps install` runs that plan.
