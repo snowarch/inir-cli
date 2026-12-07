@@ -166,6 +166,7 @@ var Commands = []Command{
 			{Name: "--no-relays", Desc: "Count downloads only"},
 			{Name: "--out", Desc: "File to write (default stats.json)", Value: "FILE"}}},
 		{Name: "submit", Desc: "Send an item to the hub as a pull request", Flags: []Flag{
+			{Name: "--base", Desc: "Check and target main or prerelease (default origin/main)", Value: "REF"},
 			{Name: "--dry-run", Desc: "Check it and print the steps, run none"}}},
 		{Name: "preview", Desc: "Frame a widget's preview"}}},
 	{Name: "bind", Desc: "Make a Niri keybind for any inir call", Also: "keyboard shortcut hotkey key"},

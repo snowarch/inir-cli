@@ -12,10 +12,25 @@ import (
 // HubRepo is the official hub on GitHub: where items are submitted, voted on and counted.
 const HubRepo = "snowarch/inir-hub"
 
+// A submission validates against the same branch it targets. An arbitrary
+// local revision is useful for check, but cannot identify a PR destination.
+func submissionTarget(base string) (string, error) {
+	switch branch := filepath.Base(base); branch {
+	case "main", "prerelease":
+		return branch, nil
+	default:
+		return "", fail(ExitUsage, "submit --base must name main or prerelease (for example origin/prerelease); use hub check for an arbitrary revision")
+	}
+}
+
 // Submit sends one item of a hub checkout to the official hub as a pull request: it checks the item as CI will,
 // commits it on its own branch, pushes to the person's fork (made if missing) and opens the PR with the reviewer's
 // card as its body. dryRun checks and prints the steps without running any of them.
 func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
+	target, err := submissionTarget(base)
+	if err != nil {
+		return err
+	}
 	abs, _ := filepath.Abs(dir)
 	entries := r.Check(base, false)
 	if len(r.Errors) > 0 {
@@ -32,12 +47,23 @@ func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
 		body += cards[0].Markdown()
 	}
 	say(fmt.Sprintf("%s %s checks out (%d warning(s))", e.id, version, len(r.Warnings)))
+	say("Target: " + HubRepo + ":" + target + " (checked against " + base + ")")
+	// Neither publishing branch is a submission branch, even for maintainers.
+	branch := r.git("rev-parse", "--abbrev-ref", "HEAD")
+	newBranch := branch == "main" || branch == "prerelease" || branch == "HEAD" || branch == ""
+	if newBranch {
+		branch = "submit/" + e.id + "-" + version
+	}
+	if dryRun {
+		if newBranch {
+			say("would create branch " + branch)
+		}
+		say("would commit only " + r.rel(abs) + " and docs/" + e.id)
+		say("would push " + branch + " and open a pull request against " + target)
+		return nil
+	}
 
 	run := func(args ...string) (string, error) {
-		if dryRun {
-			say("would run: " + strings.Join(args, " "))
-			return "", nil
-		}
 		cmd := exec.Command(args[0], args[1:]...)
 		cmd.Dir = r.Root
 		out, err := cmd.Output()
@@ -53,13 +79,11 @@ func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
 
 	if exec.Command("gh", "auth", "status").Run() != nil {
 		say("gh is missing or logged out, so the rest is yours: commit the folder on a branch, push it to your fork of " +
-			HubRepo + ", and open a pull request at https://github.com/" + HubRepo + "/compare (paste the card from `inir hub audit --markdown " + r.rel(abs) + "`)")
+			HubRepo + ", and open a pull request against " + target + " at https://github.com/" + HubRepo + "/compare/" + target + "... (paste the card from `inir hub audit --markdown " + r.rel(abs) + "`)")
 		return nil
 	}
 
-	branch := r.git("rev-parse", "--abbrev-ref", "HEAD")
-	if branch == "main" || branch == "HEAD" || branch == "" {
-		branch = "submit/" + e.id + "-" + version
+	if newBranch {
 		if _, err := run("git", "switch", "-c", branch); err != nil {
 			return err
 		}
@@ -72,7 +96,7 @@ func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
 	if _, err := run(append([]string{"git", "add", "-A", "--"}, paths...)...); err != nil {
 		return err
 	}
-	if dryRun || exec.Command("git", append([]string{"-C", r.Root, "diff", "--cached", "--quiet", "--"}, paths...)...).Run() != nil {
+	if exec.Command("git", append([]string{"-C", r.Root, "diff", "--cached", "--quiet", "--"}, paths...)...).Run() != nil {
 		if _, err := run(append([]string{"git", "commit", "--only", "-m", fmt.Sprintf("feat(%s): %s %s", e.kind.Name, e.id, version), "--"}, paths...)...); err != nil {
 			return err
 		}
@@ -108,13 +132,11 @@ func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
 	if _, err := run("git", "push", "-u", remote, branch); err != nil {
 		return err
 	}
-	url, err := run("gh", "pr", "create", "--repo", HubRepo, "--base", "main", "--head", owner+":"+branch,
+	url, err := run("gh", "pr", "create", "--repo", HubRepo, "--base", target, "--head", owner+":"+branch,
 		"--title", fmt.Sprintf("%s: %s %s", e.kind.Name, name, version), "--body", body)
 	if err != nil {
 		return err
 	}
-	if !dryRun {
-		say("opened " + url + ": Check and the Hub's ownership and review policy determine whether it can merge")
-	}
+	say("opened " + url + ": Check and the Hub's ownership and review policy determine whether it can merge")
 	return nil
 }
