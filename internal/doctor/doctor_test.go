@@ -419,6 +419,29 @@ func TestOwnRuntime(t *testing.T) {
 	}
 	write(t, filepath.Join(runtime, "0.1.0", "libexec/QtWebEngineProcess"), "#!/bin/sh\nexit 0\n", 0o755)
 	want(t, "add-on in", checkStep(c, 15), StatusPass)
+	// A complete inactive pin must not hide missing WebEngine in the runtime
+	// actually in use, nor trigger downloading over a development generation.
+	write(t, filepath.Join(runtime, "dev", "bin", "qs"), "#!/bin/sh\nexit 0\n", 0755)
+	if err := os.Remove(filepath.Join(runtime, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dev", filepath.Join(runtime, "current")); err != nil {
+		t.Fatal(err)
+	}
+	addons := c.pendingAddons()
+	if len(addons) != 1 || addons[0].repairable {
+		t.Fatalf("inactive pin diagnosis: %+v", addons)
+	}
+	if hasNativeRepair(c.look(Steps[14])) {
+		t.Fatal("attempted to repair development runtime")
+	}
+	if err := os.Remove(filepath.Join(runtime, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("0.1.0", filepath.Join(runtime, "current")); err != nil {
+		t.Fatal(err)
+	}
+
 	write(t, filepath.Join(runtime, "0.1.0", "bin", "qs"), "#!/bin/sh\nexit 1\n", 0o755)
 	want(t, "won't start", checkStep(c, 15), StatusFixable)
 	os.RemoveAll(filepath.Join(runtime, "0.1.0"))

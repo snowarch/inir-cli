@@ -124,6 +124,10 @@ func main() {
 				if handled, err := doctor.InstallWebEngine(e, os.Stdout); handled {
 					if err != nil {
 						fmt.Fprintln(os.Stderr, "inir webengine:", err)
+						var exitErr *exec.ExitError
+						if errors.As(err, &exitErr) && exitErr.ExitCode() == 25 {
+							os.Exit(25)
+						}
 						os.Exit(1)
 					}
 					fmt.Println("Qt WebEngine installed; restarting the selected shell")

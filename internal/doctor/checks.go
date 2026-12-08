@@ -1059,7 +1059,12 @@ func (c *checker) accelHooksOK() bool {
 
 // pendingAddons is prebuilt_pending_addons: the titles of the add-ons this machine takes (their
 // "when" config key is true) whose part is unpacked and they are not. An add-on has its part's version.
-func (c *checker) pendingAddons() []string {
+type pendingAddon struct {
+	name, title, version string
+	repairable           bool
+}
+
+func (c *checker) pendingAddons() []pendingAddon {
 	if goruntime.GOARCH != "amd64" || (c.e.Getenv("INIR_PREBUILT") != "" && c.e.Getenv("INIR_PREBUILT") != "1") {
 		return nil
 	}
@@ -1071,7 +1076,7 @@ func (c *checker) pendingAddons() []string {
 	}
 	var cfg map[string]any
 	readJSON(filepath.Join(c.e.ConfDir, "config.json"), &cfg)
-	var out []string
+	var out []pendingAddon
 	for name, p := range pins.Parts {
 		if p.With == "" || p.When == "" || p.Sha256 == "" {
 			continue
@@ -1081,19 +1086,26 @@ func (c *checker) pendingAddons() []string {
 			m, _ := v.(map[string]any)
 			v = m[k]
 		}
-		dir := filepath.Join(c.e.DataHome, "inir", p.Dest, pins.Parts[p.With].Version)
-		if v != true || !isFile(filepath.Join(dir, ".sha256")) {
+		if v != true || p.Dest != "runtime" {
 			continue
 		}
-		if b, _ := os.ReadFile(filepath.Join(dir, "."+name+".sha256")); strings.TrimSpace(string(b)) == p.Sha256 && addonFilesPresent(name, dir) {
+		parent := pins.Parts[p.With]
+		dir := filepath.Join(c.e.DataHome, "inir", p.Dest, "current")
+		active, _ := os.Readlink(dir)
+		parentMark, _ := os.ReadFile(filepath.Join(dir, ".sha256"))
+		matching := active == parent.Version && parent.Version != "" && parent.Sha256 != "" && strings.TrimSpace(string(parentMark)) == parent.Sha256
+		mark, _ := os.ReadFile(filepath.Join(dir, "."+name+".sha256"))
+		// A local/development runtime is not a target for a published add-on.
+		// If it already supplies the feature, no published marker is needed.
+		if addonFilesPresent(name, dir) && (!matching || strings.TrimSpace(string(mark)) == p.Sha256) {
 			continue
 		}
 		if p.Title == "" {
 			p.Title = name
 		}
-		out = append(out, p.Title)
+		out = append(out, pendingAddon{name: name, title: p.Title, version: parent.Version, repairable: matching})
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out
 }
 
@@ -1108,7 +1120,8 @@ func addonFilesPresent(name, dir string) bool {
 			return false
 		}
 	}
-	return isExec(filepath.Join(dir, "libexec/QtWebEngineProcess"))
+	helper := filepath.Join(dir, "libexec/QtWebEngineProcess")
+	return isFile(helper) && isExec(helper)
 }
 
 // shellQs is _doctor_qs: the qs the shell runs on, or the one the launcher starts when none runs.
@@ -1128,8 +1141,22 @@ func (c *checker) qtABI(s *step) {
 		ver, _ := os.Readlink(own)
 		if _, code := runEnv(20*time.Second, []string{"QT_QPA_PLATFORM=offscreen"}, filepath.Join(own, "bin", "qs"), "--version"); code == 0 {
 			s.pass("qs-rs " + ver + " runs on its own Qt")
-			if addons := strings.Join(c.pendingAddons(), ", "); addons != "" {
-				c.providerMend(s, "Missing: "+addons, "Got "+addons, "runtime-addons")
+			for _, addon := range c.pendingAddons() {
+				if !addon.repairable {
+					s.warn(addon.title + " unavailable in active runtime; requires matching runtime " + addon.version)
+					continue
+				}
+				if addon.name == "qs-rs-webengine" {
+					s.mend("Missing: "+addon.title, "Got "+addon.title, func() error {
+						handled, err := InstallWebEngine(c.e, c.out)
+						if !handled {
+							return fmt.Errorf("installed setup predates scoped WebEngine repair; use its matching inir webengine command or update")
+						}
+						return err
+					})
+				} else {
+					c.providerMend(s, "Missing: "+addon.title, "Got "+addon.title, "runtime-addons")
+				}
 			}
 			return
 		}
