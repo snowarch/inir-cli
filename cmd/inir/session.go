@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -193,8 +194,14 @@ func shellExecBin(qs, run string) string {
 	if err != nil {
 		real = qs
 	}
-	dir := filepath.Join(run, "inir", "bin")
+	// Concurrent windows may use different installed Qt runtimes. Keep the
+	// executable name for scheduler rules without sharing a mutable link.
+	key := sha256.Sum256([]byte(real))
+	dir := filepath.Join(run, "inir", "bin", fmt.Sprintf("%x", key[:12]))
 	link := filepath.Join(dir, "inir-shell")
+	if target, err := os.Readlink(link); err == nil && target == real {
+		return link
+	}
 	tmp := fmt.Sprintf("%s.%d", link, os.Getpid())
 	if os.MkdirAll(dir, 0o755) != nil || os.Symlink(real, tmp) != nil {
 		return qs

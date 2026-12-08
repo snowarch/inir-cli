@@ -173,16 +173,22 @@ func Environ(pid int) ([]string, error) {
 // and display. FindProcess on Linux uses a pidfd where available; recheck
 // the index after opening the handle so a reused PID is not signalled.
 func StopDisplay(path, display string) error {
+	return SignalDisplay(path, display, DisplayInstances(path, display), syscall.SIGTERM)
+}
+
+// SignalDisplay revalidates a fixed set of selected instances. Escalating a
+// close must not signal a new window that opened after the initial selection.
+func SignalDisplay(path, display string, pids []int, sig syscall.Signal) error {
 	if display == "" {
 		return fmt.Errorf("missing Wayland display")
 	}
-	for _, pid := range DisplayInstances(path, display) {
+	for _, pid := range pids {
 		p, err := os.FindProcess(pid)
 		if err != nil {
 			return err
 		}
 		if slices.Contains(DisplayInstances(path, display), pid) {
-			err = p.Signal(syscall.SIGTERM)
+			err = p.Signal(sig)
 		}
 		p.Release()
 		if err != nil && !errors.Is(err, os.ErrProcessDone) {
