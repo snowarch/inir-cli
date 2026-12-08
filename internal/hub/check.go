@@ -214,12 +214,17 @@ func (r *Repo) bumped(base, item string, development bool) {
 	var was, now struct {
 		Version      string
 		VersionEpoch int
+		Changes      map[string]any
 	}
 	json.Unmarshal([]byte(old), &was)
 	b, _ := os.ReadFile(filepath.Join(r.Root, item, "hub.json"))
 	json.Unmarshal(b, &now)
 	if semverRE.MatchString(was.Version) && semverRE.MatchString(now.Version) && (!newerRelease(now.Version, now.VersionEpoch, was.Version, was.VersionEpoch) || now.Version == was.Version) && !(development && now.Version == was.Version && now.VersionEpoch == was.VersionEpoch) {
 		r.errorf(filepath.Join(r.Root, item, "hub.json"), `files changed: raise "version" past %s (and the same in the native file) so installed copies update`, was.Version)
+	} else if semverRE.MatchString(was.Version) && semverRE.MatchString(now.Version) && newerRelease(now.Version, now.VersionEpoch, was.Version, was.VersionEpoch) {
+		if _, said := now.Changes[now.Version]; !said {
+			r.errorf(filepath.Join(r.Root, item, "hub.json"), `"changes" › "%s": say what people will notice in this version`, now.Version)
+		}
 	}
 }
 

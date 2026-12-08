@@ -145,6 +145,65 @@ func TestBumpsRejectsMissingBaseline(t *testing.T) {
 	}
 }
 
+func TestCheckRequiresNotesForRaisedVersion(t *testing.T) {
+	r, write := checkRepo(t)
+	write(map[string]string{"widgets/clock/hub.json": `{"version":"1.0.1"}`})
+	if errs := checkOnly(r); !has(errs, "say what people will notice") {
+		t.Fatalf("missing release notes passed: %v", errs)
+	}
+}
+
+func TestBumpsAcrossPublishedChannels(t *testing.T) {
+	r, write := checkRepo(t)
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", r.Root}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	commit := func() {
+		run("add", "-A")
+		run("commit", "-q", "-m", "fixture")
+	}
+	run("branch", "served-prerelease")
+	write(map[string]string{
+		"widgets/clock/hub.json":  `{"version":"1.0.1"}`,
+		"widgets/clock/Clock.qml": "import QtQuick\nItem { width: 2 }\n",
+	})
+	commit()
+	run("branch", "served-main")
+	r.Bumps("served-prerelease", "served-main")
+	if len(r.Errors) != 0 {
+		t.Fatalf("unchanged stable item refused: %v", r.Errors)
+	}
+	r.Errors = nil
+	r.Bumps("served-prerelease")
+	if !has(r.Errors, "say what people will notice") {
+		t.Fatalf("unpublished version without notes accepted: %v", r.Errors)
+	}
+	r.Errors = nil
+	write(map[string]string{"widgets/clock/Clock.qml": "import QtQuick\nItem { width: 3 }\n"})
+	r.Bumps("served-prerelease", "served-main")
+	if !has(r.Errors, "commit item changes") {
+		t.Fatalf("dirty stable item accepted: %v", r.Errors)
+	}
+	commit()
+	r.Errors = nil
+	r.Bumps("served-prerelease", "served-main")
+	if !has(r.Errors, `raise "version" past 1.0.1`) {
+		t.Fatalf("published version mutated: %v", r.Errors)
+	}
+	write(map[string]string{"widgets/clock/hub.json": `{"version":"1.0.2","changes":{"1.0.2":["Fix the clock"]}}`})
+	commit()
+	r.Errors = nil
+	r.Bumps("served-prerelease", "served-main")
+	if len(r.Errors) != 0 {
+		t.Fatalf("legitimate bump refused: %v", r.Errors)
+	}
+}
+
 func TestCheckContracts(t *testing.T) {
 	r, write := checkRepo(t)
 	write(map[string]string{

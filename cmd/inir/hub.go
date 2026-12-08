@@ -550,7 +550,12 @@ func runHubRepo(verb string, args []string, asJSON bool) int {
 		fmt.Println(line)
 		return 0
 	case "bumps":
-		repo.Bumps(flag("--base", "origin/main"))
+		base := flag("--base", "origin/main")
+		if other := flag("--published", ""); other != "" {
+			repo.Bumps(base, other)
+		} else {
+			repo.Bumps(base)
+		}
 		repo.Report()
 		if len(repo.Errors) > 0 {
 			return 1

@@ -930,25 +930,33 @@ func orNone(items []map[string]any) []map[string]any {
 	return items
 }
 
-// Bumps: every item whose files changed since base must carry a higher version than it had there.
-func (r *Repo) Bumps(base string) {
-	if r.git("rev-parse", "--verify", base+"^{commit}") == "" {
-		r.errorf(r.Root, "publication baseline %s is not available; fetch it before checking versions", base)
-		return
-	}
-	touched := map[string]bool{}
-	for _, p := range strings.Split(r.git("diff", "--name-only", base, "HEAD"), "\n") {
-		parts := strings.Split(p, "/")
-		if parts[0] == "dist" {
-			r.errorf(p, "dist/ is built by CI; leave it out of the pull request")
+// Bumps checks every served channel, not just the destination. An unchanged
+// item already published on another channel needs neither new bytes nor notes.
+func (r *Repo) Bumps(base string, published ...string) {
+	refs := append([]string{base}, published...)
+	touched := map[string]map[string]bool{}
+	for _, ref := range refs {
+		if r.git("rev-parse", "--verify", ref+"^{commit}") == "" {
+			r.errorf(r.Root, "publication baseline %s is not available; fetch it before checking versions", ref)
+			return
 		}
-		// The card's picture is not installed: a new preview alone updates nobody.
-		if len(parts) == 3 && strings.HasPrefix(parts[2], "preview.") {
-			continue
-		}
-		for _, k := range Kinds {
-			if len(parts) >= 2 && parts[0] == k.Dir {
-				touched[parts[0]+"/"+parts[1]] = true
+		for _, p := range strings.Split(r.git("diff", "--name-only", ref, "HEAD"), "\n") {
+			parts := strings.Split(p, "/")
+			if parts[0] == "dist" {
+				r.errorf(p, "dist/ is built by CI; leave it out of the pull request")
+			}
+			// The card's picture is not installed: a new preview alone updates nobody.
+			if len(parts) == 3 && strings.HasPrefix(parts[2], "preview.") {
+				continue
+			}
+			for _, k := range Kinds {
+				if len(parts) >= 2 && parts[0] == k.Dir {
+					d := parts[0] + "/" + parts[1]
+					if touched[d] == nil {
+						touched[d] = map[string]bool{}
+					}
+					touched[d][ref] = true
+				}
 			}
 		}
 	}
@@ -962,24 +970,41 @@ func (r *Repo) Bumps(base string) {
 		if !isDir(folder) {
 			continue // removed
 		}
-		old := r.git("show", base+":"+d+"/hub.json")
-		if old == "" {
-			continue // new item
+		if r.git("status", "--porcelain", "--untracked-files=all", "--", d) != "" {
+			r.errorf(folder, "commit item changes before checking publication")
+			continue
 		}
-		var was, now struct {
+		var now struct {
 			Version      string
 			VersionEpoch int
 			Changes      map[string]any
 		}
-		json.Unmarshal([]byte(old), &was)
 		b, _ := os.ReadFile(filepath.Join(folder, "hub.json"))
 		json.Unmarshal(b, &now)
-		if !semverRE.MatchString(was.Version) || !semverRE.MatchString(now.Version) {
+		if !semverRE.MatchString(now.Version) {
 			continue
 		}
-		if !newerRelease(now.Version, now.VersionEpoch, was.Version, was.VersionEpoch) || (now.Version == was.Version && now.VersionEpoch != was.VersionEpoch) {
-			r.errorf(filepath.Join(folder, "hub.json"), `files changed: raise "version" so installed copies update`)
-		} else if _, said := now.Changes[now.Version]; !said {
+		needsNotes, alreadyPublished, rejected := false, false, false
+		for _, ref := range refs {
+			old := r.git("show", ref+":"+d+"/hub.json")
+			var was struct {
+				Version      string
+				VersionEpoch int
+			}
+			if json.Unmarshal([]byte(old), &was) != nil || !semverRE.MatchString(was.Version) {
+				continue // new item on this channel
+			}
+			if !touched[d][ref] && now.Version == was.Version && now.VersionEpoch == was.VersionEpoch {
+				alreadyPublished = true
+				continue
+			}
+			if !newerRelease(now.Version, now.VersionEpoch, was.Version, was.VersionEpoch) || now.Version == was.Version {
+				r.errorf(filepath.Join(folder, "hub.json"), `files changed: raise "version" past %s (published at %s) so installed copies update`, was.Version, ref)
+				rejected = true
+			}
+			needsNotes = true
+		}
+		if _, said := now.Changes[now.Version]; !said && needsNotes && !alreadyPublished && !rejected {
 			r.errorf(filepath.Join(folder, "hub.json"), `"changes" › "%s": say what people will notice in this version`, now.Version)
 		}
 	}
