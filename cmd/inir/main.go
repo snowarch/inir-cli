@@ -114,6 +114,37 @@ func main() {
 			if code, handled := runWindow(args[0], args[1:]); handled {
 				os.Exit(code)
 			}
+		case "__compositor-install":
+			if len(args) != 5 {
+				fmt.Fprintln(os.Stderr, "inir compositor: expected kind, defaults, config and take flag")
+				os.Exit(2)
+			}
+			result, err := session.InstallCompositorConfig(args[1], args[2], args[3], args[4] == "take")
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "inir compositor:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("%s\n%s\n%s\n", result.State, strings.Join(result.Kept, " "), result.Backup)
+			os.Exit(0)
+		case "__compositor-login":
+			if len(args) != 2 {
+				os.Exit(2)
+			}
+			if err := session.CompositorLogin(session.NewEnv(os.Environ()), args[1]); err != nil {
+				fmt.Fprintln(os.Stderr, "inir compositor:", err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		case "__compositor-sync":
+			if len(args) != 4 {
+				fmt.Fprintln(os.Stderr, "inir compositor: expected kind, payload and config")
+				os.Exit(2)
+			}
+			if err := session.SyncCompositor(session.NewEnv(os.Environ()), args[1], args[2], args[3]); err != nil {
+				fmt.Fprintln(os.Stderr, "inir compositor:", err)
+				os.Exit(1)
+			}
+			os.Exit(0)
 		case "__session-handoff":
 			mode := ""
 			if len(args) > 2 {

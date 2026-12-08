@@ -67,15 +67,20 @@ func runSession(args []string) (int, bool) {
 		fmt.Fprintln(os.Stderr, "iNiR:", err)
 		return 1, true
 	}
-	// Under Umbriel: iNiR's config on the first login, the person's Niri keys on every one; under Rin: iNiR's keys,
-	// rules and colours; under Hyprland: iNiR's config on the first login, its unchanged files kept current, the
-	// person's Niri keyboard and keys. Beside the shell, quiet.
-	for _, c := range [][2]string{{"UMBRIEL_SOCKET", "umbriel"}, {"RIN_SOCKET", "rin"}, {"HYPRLAND_INSTANCE_SIGNATURE", "hyprland"}} {
-		if e.Get(c[0]) == "" {
-			continue
+	// Only the current compositor gets a login hook; inherited sockets
+	// from an outer session must not mutate its configuration.
+	switch session.Compositor(e) {
+	case "umbriel", "hyprland":
+		if self, err := os.Executable(); err == nil {
+			cmd := exec.Command(self, "__compositor-login", dir)
+			cmd.Env = e.List()
+			cmd.Stderr = os.Stderr
+			_ = cmd.Start()
 		}
-		cmd := exec.Command("bash", "-c", `source "$0" && compositor_`+c[1]+`_session_start "$1"`,
-			filepath.Join(dir, "scripts", "lib", "compositor.sh"), filepath.Join(dir, "defaults", c[1]))
+	}
+	// Rin is on standby; keep its existing adapter until that compositor resumes.
+	if e.Get("RIN_SOCKET") != "" {
+		cmd := exec.Command("bash", "-c", `source "$0" && compositor_rin_session_start "$1"`, filepath.Join(dir, "scripts/lib/compositor.sh"), filepath.Join(dir, "defaults/rin"))
 		cmd.Env = e.List()
 		_ = cmd.Start()
 	}
