@@ -2,7 +2,6 @@ package session
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -38,11 +37,8 @@ func (o Orphans) Cleanup() {
 	main := 0
 	if !runit {
 		main = o.Systemd.MainPID("inir.service")
-	} else if sv, err := exec.LookPath("sv"); err == nil {
-		out, _ := exec.Command(sv, "status", o.ServiceDir).Output()
-		if m := runitPID.FindSubmatch(out); m != nil {
-			main, _ = strconv.Atoi(string(m[1]))
-		}
+	} else {
+		main, _ = (Runit{Dir: o.ServiceDir}).MainPID()
 	}
 	inService := func(pid int) bool { return strings.Contains(o.read(pid, "cgroup"), "/inir.service") }
 	self := os.Getpid()

@@ -37,3 +37,12 @@ func TestStoppedServiceLogUsesInstalledPayload(t *testing.T) {
 		t.Fatal("missing payload accepted")
 	}
 }
+
+// Invalid flags must never reach the legacy destructive service command.
+func TestServiceRejectsUnexpectedArguments(t *testing.T) {
+	for _, action := range []string{"install", "enable", "disable", "start", "stop", "restart", "uninstall", "remove"} {
+		if code, handled := runService([]string{action, "--dry-run"}); !handled || code == 0 {
+			t.Fatalf("%s: %d %v", action, code, handled)
+		}
+	}
+}
