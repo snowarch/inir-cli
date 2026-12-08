@@ -114,6 +114,20 @@ func main() {
 			if code, handled := runWindow(args[0], args[1:]); handled {
 				os.Exit(code)
 			}
+		case "__session-handoff":
+			mode := ""
+			if len(args) > 2 {
+				fmt.Fprintln(os.Stderr, "inir session: expected one supervisor mode")
+				os.Exit(2)
+			}
+			if len(args) == 2 {
+				mode = args[1]
+			}
+			if err := session.Handoff(session.NewEnv(os.Environ()), mode); err != nil {
+				fmt.Fprintln(os.Stderr, "inir session:", err)
+				os.Exit(1)
+			}
+			os.Exit(0)
 		case "__record":
 			os.Exit(runRecord(args[1:]))
 		case "__recorder-pids":
