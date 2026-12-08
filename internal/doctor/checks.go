@@ -47,13 +47,13 @@ var Steps = []Step{
 	{14, "stale-quickshell", "Checking stale local quickshell", false, (*checker).staleQuickshell},
 	{15, "qt-abi", "Checking Quickshell/Qt ABI", true, (*checker).qtABI},
 	{16, "polkit", "Checking password prompts", false, (*checker).polkit},
-	{17, "quickshell", "Checking Quickshell", true, (*checker).quickshellLoads},
-	{18, "theme-colors", "Checking theme colors", true, (*checker).themeColors},
-	{19, "qt-theming", "Checking Qt theming", true, (*checker).qtTheming},
+	{17, "quickshell", "Checking Quickshell", false, (*checker).quickshellLoads},
+	{18, "theme-colors", "Checking theme colors", false, (*checker).themeColors},
+	{19, "qt-theming", "Checking Qt theming", false, (*checker).qtTheming},
 	{20, "conflicting-services", "Checking conflicting services", false, (*checker).conflictingServices},
 	{21, "conflicting-shells", "Checking other shells", false, (*checker).conflictingShells},
 	{22, "wallpapers", "Checking wallpapers", false, (*checker).wallpapers},
-	{23, "environment", "Checking environment variables", true, (*checker).environment},
+	{23, "environment", "Checking environment variables", false, (*checker).environment},
 	{24, "niri-config", "Checking compositor config", false, (*checker).niriConfig},
 	{25, "graphics", "Checking graphics renderer", false, (*checker).graphics},
 	{26, "session", "Checking session services", false, (*checker).session},
@@ -68,6 +68,7 @@ type checker struct {
 	asks              bool      // someone is at the terminal to answer
 	out               io.Writer // where a repair that asks shows itself
 	procs             func() []process
+	repairProviders   *bool
 }
 
 func (c *checker) systemd() bool {
@@ -310,7 +311,7 @@ func (c *checker) dependencies(s *step) {
 	text := "Missing: " + strings.Join(names, " ")
 	switch c.e.OS {
 	case "arch", "fedora", "debian", "ubuntu", "void", "aerynos":
-		s.fixable(text, "All dependencies available")
+		c.providerMend(s, text, "All dependencies available", "dependencies", ids...)
 	default:
 		s.fail(text)
 	}
@@ -403,7 +404,7 @@ func (c *checker) fonts(s *step) {
 			}
 		}
 		if len(fix) > 0 {
-			s.fixable(label+strings.Join(fix, " "), fmt.Sprintf("Installed %d font(s)", len(fix)))
+			c.providerMend(s, label+strings.Join(fix, " "), fmt.Sprintf("Installed %d font(s)", len(fix)), "fonts", fix...)
 		}
 		if len(stuck) > 0 {
 			s.fail(label + strings.Join(stuck, " "))
@@ -424,7 +425,12 @@ func (c *checker) fonts(s *step) {
 		}
 	}
 	if len(stuck) > 0 {
-		s.fail("Configured fonts unavailable: " + strings.Join(stuck, " "))
+		problem := "Configured fonts unavailable: " + strings.Join(stuck, " ")
+		if c.hasRepairProviders() && c.e.RuntimeDir != "" && isFile(filepath.Join(c.e.RuntimeDir, "scripts/colors/link-bundled-fonts.sh")) {
+			c.providerMend(s, problem, "Linked bundled fonts", "bundled-fonts")
+		} else {
+			s.fail(problem)
+		}
 		s.hint("Choose an installed family or install the selected font")
 	}
 	if len(opt) > 0 {
@@ -675,7 +681,7 @@ func (c *checker) scriptPermissions(s *step) {
 
 func (c *checker) launcher(s *step) {
 	if c.binaryBehind() {
-		s.fixable("The inir command is older than this iNiR", "Installed the inir command")
+		c.providerMend(s, "The inir command is older than this iNiR", "Installed the inir command", "cli-binary")
 	}
 	strategy := c.e.Version().UpdateStrategy()
 	cmd := lookPath("inir")
@@ -702,29 +708,27 @@ func (c *checker) launcher(s *step) {
 	}
 	refreshed := false
 	if !isExec(expected) {
-		s.fixable("Launcher missing: "+expected, "Installed launcher to "+expected)
+		c.providerMend(s, "Launcher missing: "+expected, "Installed launcher to "+expected, "launcher")
 		refreshed = true
 	} else if !sameContent(repoLauncher, expected) {
-		s.fixable("Launcher content differs from repo", "Refreshed launcher from repo")
+		c.providerMend(s, "Launcher content differs from repo", "Refreshed launcher from repo", "launcher")
 		refreshed = true
 	}
 	if cmd == "" {
 		s.fail("Launcher not in PATH")
-		s.hint("Installed launcher exists at " + expected)
-		return
+		s.hint("Expected launcher at " + expected)
 	}
 	real := readlinkF(cmd)
 	if real == "" {
 		real = cmd
 	}
 	// After the refresh the launcher on PATH is the repo's, when it is that one.
-	if !(refreshed && real == readlinkF(expected)) && !sameContent(repoLauncher, real) {
+	if cmd != "" && !(refreshed && real == readlinkF(expected)) && !sameContent(repoLauncher, real) {
 		s.fail("PATH resolves an outdated launcher: " + cmd)
 		s.hint("Expected launcher content from " + repoLauncher)
-		return
 	}
 	if c.desktopIntegrationStale() {
-		s.fixable("Desktop integration out of date", "Refreshed desktop integration")
+		c.providerMend(s, "Desktop integration out of date", "Refreshed desktop integration", "desktop-integration")
 	}
 	s.pass("Launcher current")
 }
@@ -734,10 +738,18 @@ func (c *checker) binaryBehind() bool {
 		CLI struct{ Version string } `json:"cli"`
 	}
 	exe, err := os.Executable()
-	return err == nil && exe == filepath.Join(c.e.DataHome, "inir", "cli", "inir") && buildinfo.Version != "dev" &&
-		c.e.Getenv("INIR_FETCH_CLI") != "0" && c.repoRoot() != "" &&
-		readJSON(filepath.Join(c.repoRoot(), "sdata", "prebuilt.json"), &pins) &&
-		buildinfo.Newer(pins.CLI.Version, buildinfo.Version)
+	installed := filepath.Join(c.e.DataHome, "inir", "cli", "inir")
+	if err != nil || strings.TrimSuffix(exe, " (deleted)") != installed || buildinfo.Version == "dev" ||
+		c.e.Getenv("INIR_FETCH_CLI") == "0" || c.repoRoot() == "" ||
+		!readJSON(filepath.Join(c.repoRoot(), "sdata", "prebuilt.json"), &pins) {
+		return false
+	}
+	version, code := stdout(5*time.Second, installed, "cli", "version")
+	fields := strings.Fields(version)
+	if code != 0 || len(fields) < 2 || fields[0] != "inir-cli" {
+		return true
+	}
+	return buildinfo.Newer(pins.CLI.Version, fields[1])
 }
 
 // desktopIntegrationStale is whether sync_user_desktop_integration_from_repo
@@ -869,7 +881,7 @@ func envValue(env, key string) string {
 
 func (c *checker) helpers(s *step) {
 	if !c.accelHooksOK() {
-		s.fixable("inir-accel hooks do not match what is installed", "inir-accel hooks match what is installed again")
+		c.providerMend(s, "inir-accel hooks do not match what is installed", "inir-accel hooks match what is installed again", "accel-hooks")
 	}
 	// ytdlp_build: upstream builds yt-dlp for these two; elsewhere the distro's is the one
 	ownBuild := goruntime.GOARCH == "amd64" || goruntime.GOARCH == "arm64"
@@ -879,12 +891,12 @@ func (c *checker) helpers(s *step) {
 	case !ownBuild && lookPath("yt-dlp") != "":
 		s.pass("yt-dlp OK (the distro's: no upstream build for this machine)")
 	default:
-		s.fixable("yt-dlp missing for YT Music", "Installed current yt-dlp for YT Music")
+		c.providerMend(s, "yt-dlp missing for YT Music", "Installed current yt-dlp for YT Music", "yt-dlp")
 	}
 	if denoCompatible(lookPath("deno")) {
 		s.pass("YT Music JS runtime OK")
 	} else {
-		s.fixable("YT Music JS runtime missing or older than Deno 2.3", "Installed current Deno runtime for YT Music")
+		c.providerMend(s, "YT Music JS runtime missing or older than Deno 2.3", "Installed current Deno runtime for YT Music", "deno")
 	}
 }
 
@@ -1098,12 +1110,14 @@ func (c *checker) qtABI(s *step) {
 		if _, code := runEnv(20*time.Second, []string{"QT_QPA_PLATFORM=offscreen"}, filepath.Join(own, "bin", "qs"), "--version"); code == 0 {
 			s.pass("qs-rs " + ver + " runs on its own Qt")
 			if addons := strings.Join(c.pendingAddons(), ", "); addons != "" {
-				s.fixable("Missing: "+addons, "Got "+addons)
+				c.providerMend(s, "Missing: "+addons, "Got "+addons, "runtime-addons")
 			}
 			return
 		}
-		s.fixable("qs-rs "+ver+" does not start here",
-			"qs-rs "+ver+" does not start here, so the shell runs on Quickshell; inir update tries qs-rs again")
+		s.mend("qs-rs "+ver+" does not start here",
+			"qs-rs "+ver+" does not start here, so the shell runs on Quickshell; inir update tries qs-rs again", func() error {
+				return c.retireFailedRuntime(own, ver)
+			})
 		return
 	}
 	if lookPath("qs") == "" {
@@ -1172,25 +1186,23 @@ func (c *checker) quickshellLoads(s *step) {
 		s.pass("Quickshell (skipped - no display)")
 		return
 	}
-	qs := c.shellQs()
-	if qs == "" {
-		qs = "qs"
-	}
 	e := c.e.compositorEnv()
-	if display := session.ShellDisplay(e); display != "" {
-		e["WAYLAND_DISPLAY"] = display
-	} else if session.Compositor(e) == "jay" {
+	display := session.ShellDisplay(e)
+	if display == "" && session.Compositor(e) == "jay" {
 		s.fail("Jay privileged Wayland socket is missing")
 		return
 	}
-	out, code := runEnv(10*time.Second, e.List(), qs, "-p", target, "list")
-	out = strings.TrimSpace(out)
-	if code == 0 && out != "" && !strings.Contains(out, "No running instances") {
+	if display == "" {
+		s.fail("No supported Wayland display for iNiR")
+		return
+	}
+	if shell.RunningOnDisplay(target, display) {
 		s.pass("Quickshell running")
 		return
 	}
-	// The bash doctor starts it to see whether it loads; checking changes nothing.
-	s.skip("Quickshell is not running; starting it is how the doctor sees whether it loads")
+	s.mend("Quickshell is not running", "iNiR started through its launcher", func() error {
+		return c.startMissingShell(target, display)
+	})
 }
 
 // --- 18 -----------------------------------------------------------------------
@@ -1213,7 +1225,7 @@ func (c *checker) themeColors(s *step) {
 		s.pass("Theme colors generated")
 	} else {
 		wallpaper, source := "", "configured wallpaper"
-		if cfg := filepath.Join(c.e.ConfDir, "config.json"); isFile(cfg) && c.jq {
+		if cfg := filepath.Join(c.e.ConfDir, "config.json"); isFile(cfg) {
 			var m struct {
 				Background map[string]any `json:"background"`
 			}
@@ -1237,7 +1249,9 @@ func (c *checker) themeColors(s *step) {
 			s.hint("inir-accel is missing or failed: run inir update")
 			return
 		default:
-			s.fixable("Theme colors not generated", "Regenerated theme colors from "+source)
+			s.mend("Theme colors not generated", "Regenerated theme colors from "+source, func() error {
+				return c.generateThemeColors(wallpaper, colorsJSON, colorsSCSS)
+			})
 		}
 	}
 
@@ -1245,11 +1259,25 @@ func (c *checker) themeColors(s *step) {
 		s.pass("Darkly Qt colors OK")
 		return
 	}
-	if scriptIn("scripts/colors/apply-gtk-theme.sh") == "" {
-		c.runtimeOr(s, "Darkly Qt colors")
+	var cfg map[string]any
+	if readJSON(filepath.Join(c.e.ConfDir, "config.json"), &cfg) && !digBool(cfg, "appearance.wallpaperTheming.enableQtApps", true) {
+		s.pass("Qt app theming disabled")
 		return
 	}
-	s.fixable("Darkly Qt colors missing", "Regenerated Darkly Qt colors")
+	script := scriptIn("scripts/colors/apply-gtk-theme.sh")
+	if script == "" {
+		s.fail("Darkly Qt colors missing: app theme helper unavailable")
+		return
+	}
+	s.mend("Darkly Qt colors missing", "Regenerated Darkly Qt colors", func() error {
+		if isFile(darkly) {
+			return nil
+		}
+		if !isFile(colorsJSON) && !isFile(colorsSCSS) {
+			return fmt.Errorf("theme colors are not generated")
+		}
+		return c.runThemeRepair("bash", script)
+	})
 }
 
 // fallbackWallpaper is doctor_fallback_wallpaper: the first non-empty image
@@ -1424,19 +1452,7 @@ func (c *checker) qtTheming(s *step) {
 			s.hint("Install plasma-integration using your package manager")
 		}
 	} else {
-		cfg := filepath.Join(c.e.ConfigHome, "niri", "config.kdl")
-		modular := filepath.Join(c.e.ConfigHome, "niri", "config.d", "40-environment.kdl")
-		if isFile(modular) {
-			data, err := os.ReadFile(cfg)
-			if err != nil || regexp.MustCompile(`(?m)^[[:space:]]*include[[:space:]]+"config\.d/40-environment\.kdl"[[:space:]]*$`).Match(data) {
-				cfg = modular
-			}
-		}
-		if data, err := os.ReadFile(cfg); err == nil && bytes.Contains(data, []byte(`QT_QPA_PLATFORMTHEME "qt6ct"`)) {
-			s.fixable("QT_QPA_PLATFORMTHEME is qt6ct", "Switched QT_QPA_PLATFORMTHEME from qt6ct to kde")
-		} else {
-			s.pass("Qt theming OK (plasma-integration + kde platform)")
-		}
+		c.qtPlatformTheme(s)
 	}
 	if !anyFile(pluginDirs("styles"), "darkly6.so") {
 		s.fail("Darkly Qt style not installed (Qt apps won't have Material You style)")
@@ -1488,34 +1504,28 @@ var (
 )
 
 func (c *checker) environment(s *step) {
-	legacy := false
-	if data, err := os.ReadFile(filepath.Join(c.e.ConfigHome, "environment.d", "quickshell-mem.conf")); err == nil && legacyMallocLine.Match(data) {
-		legacy = true
-	}
-	if c.e.Getenv("MALLOC_ARENA_MAX") == "2" || c.e.Getenv("MALLOC_MMAP_THRESHOLD_") == "131072" {
-		legacy = true
-	}
-	if c.systemd() {
-		env, _ := stdout(5*time.Second, "systemctl", "--user", "show-environment")
-		for _, l := range lines(env) {
-			if l == "MALLOC_ARENA_MAX=2" || l == "MALLOC_MMAP_THRESHOLD_=131072" {
-				legacy = true
-			}
-		}
-	}
+	c.legacyAllocatorEnvironment(s)
 	profiles := 0
 	// bash and zsh carry the iNiR environment block (terminal colours, prompt)
-	for _, rc := range []string{".bashrc", ".zshrc"} {
-		if data, err := os.ReadFile(filepath.Join(c.e.Home, rc)); err == nil && !slices.Contains(strings.Split(string(data), "\n"), "# iNiR environment") {
-			profiles++
+	for _, shellName := range []string{"bash", "zsh"} {
+		path := filepath.Join(c.e.Home, "."+shellName+"rc")
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
 		}
+		if err != nil {
+			s.fail("Could not read shell profile: " + err.Error())
+			continue
+		}
+		if slices.Contains(strings.Split(string(data), "\n"), "# iNiR environment") || nixManaged(path) {
+			continue
+		}
+		profiles++
+		s.mend("Shell profile missing iNiR environment: "+path, "Added iNiR environment to "+path, func() error {
+			return repairShellProfile(path, shellName, data)
+		})
 	}
-	if legacy {
-		s.fixable("Legacy global Quickshell allocator tuning is set", "Removed legacy global Quickshell allocator tuning")
-	}
-	if profiles > 0 {
-		s.fixable(fmt.Sprintf("%d shell profile(s) without the iNiR environment", profiles), fmt.Sprintf("Added environment variables to %d shell profile(s)", profiles))
-	} else {
+	if profiles == 0 {
 		s.pass("Shell environment variables OK")
 	}
 }

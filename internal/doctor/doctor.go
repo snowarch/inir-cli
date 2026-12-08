@@ -75,7 +75,7 @@ func Run(e *Env, o Options) *Report {
 	if o.Fix {
 		r.Mode = "fix"
 	}
-	if o.Fix && len(o.Only) == 0 && !c.bashDoctorTakesSteps() && isExec(filepath.Join(c.e.SetupDir, "setup")) {
+	if o.Fix && len(o.Only) == 0 && !c.hasRepairProviders() && !c.bashDoctorTakesSteps() && isExec(filepath.Join(c.e.SetupDir, "setup")) {
 		// A shell from before `setup doctor --only`: its doctor runs whole, once, as
 		// it always did, and the report is what Go sees afterwards.
 		c.bashWholeDoctor(o)
@@ -100,7 +100,7 @@ func Run(e *Env, o Options) *Report {
 		if pr != nil {
 			pr.stop()
 		}
-		if o.Fix && (res.Status == StatusFixable || res.Status != StatusPass && st.Fixer) {
+		if o.Fix && (res.Status == StatusFixable || hasNativeRepair(res) || res.Status != StatusPass && st.Fixer) {
 			res = c.repair(st, res, o)
 		}
 		if o.Pretty {
@@ -123,7 +123,7 @@ func (c *checker) repair(st Step, before StepResult, o Options) StepResult {
 	var repaired []Line
 	now := before
 	status := Status("")
-	if st.Fixer && needsBash(before) {
+	if st.Fixer && needsBash(before) && !c.hasRepairProviders() {
 		said, ok := c.bashStep(st.N, o)
 		now = c.look(st)
 		if !ok {
@@ -193,6 +193,15 @@ func (c *checker) repair(st Step, before StepResult, o Options) StepResult {
 		now.Status = status
 	}
 	return now
+}
+
+func hasNativeRepair(r StepResult) bool {
+	for _, l := range r.Lines {
+		if l.mend != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func needsBash(r StepResult) bool {

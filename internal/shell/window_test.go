@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,5 +125,29 @@ func TestDisplayInstancesDoesNotCrossSessions(t *testing.T) {
 	}
 	if got := DisplayInstances("/shell/shell.qml", "wayland-1"); len(got) != 0 {
 		t.Fatalf("cross-session match: %v", got)
+	}
+}
+
+func TestRunningOnDisplayNeedsMatchingLiveIPC(t *testing.T) {
+	dir := t.TempDir()
+	byPid := layout(t, filepath.Join(dir, "shell.qml"))
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1.jay")
+	pid := fakeQS(t)
+	instance := filepath.Join(filepath.Dir(byPid), "by-id", "abc")
+	link(t, instance, filepath.Join(byPid, strconv.Itoa(pid)))
+	if RunningOnDisplay(dir, "wayland-1.jay") {
+		t.Fatal("process without listening IPC counted")
+	}
+	l, err := net.Listen("unix", filepath.Join(instance, "ipc.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if !RunningOnDisplay(dir, "wayland-1.jay") || RunningOnDisplay(dir, "wayland-1") {
+		t.Fatal("wrong display scope")
+	}
+	l.Close()
+	if RunningOnDisplay(dir, "wayland-1.jay") {
+		t.Fatal("closed IPC counted")
 	}
 }

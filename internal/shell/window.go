@@ -3,10 +3,12 @@ package shell
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Instances lists the live qs processes that run the QML file at path, a shell.qml or one of the windows beside it.
@@ -61,6 +63,28 @@ func DisplayInstances(path, display string) []int {
 		}
 	}
 	return found
+}
+
+// RunningOnDisplay requires the same indexed, live process and responding
+// IPC socket on the requested Wayland session. Do not count a nest or another
+// login's shell just because it uses the same QML payload.
+func RunningOnDisplay(realDir, display string) bool {
+	if display == "" {
+		return false
+	}
+	root := filepath.Join(runtimeDir(), "quickshell", "by-pid")
+	for _, pid := range DisplayInstances(filepath.Join(realDir, "shell.qml"), display) {
+		instance, err := filepath.EvalSymlinks(filepath.Join(root, strconv.Itoa(pid)))
+		if err != nil {
+			continue
+		}
+		conn, err := net.DialTimeout("unix", filepath.Join(instance, "ipc.sock"), 200*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return true
+		}
+	}
+	return false
 }
 
 // Environ is the environment a process started with.

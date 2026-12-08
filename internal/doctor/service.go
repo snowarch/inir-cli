@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"bytes"
+	"fmt"
 	"github.com/snowarch/inir-cli/internal/session"
 	"os"
 	"path/filepath"
@@ -50,6 +51,7 @@ func (c *checker) service(s *step) {
 		}
 		// Home Manager's unit is the package's own, linked from the store
 		if frag == servicePath && !nixManaged(servicePath) {
+			servicePathAtDiagnosis := servicePath
 			packaged := ""
 			for _, p := range []string{"/usr/lib/systemd/user/inir.service", "/usr/local/lib/systemd/user/inir.service", "/lib/systemd/user/inir.service"} {
 				if isFile(p) {
@@ -58,7 +60,7 @@ func (c *checker) service(s *step) {
 				}
 			}
 			if packaged != "" && isFile(asset) && sameContent(servicePath, asset) && sameContent(packaged, asset) {
-				s.fixable("A user inir.service duplicates the package's", "Removed redundant user service shadowing the package")
+				s.mend("A user inir.service duplicates the package's", "Removed redundant user service shadowing the package", func() error { return removePackageShadow(servicePathAtDiagnosis, packaged, asset) })
 				frag = packaged
 				written = true
 			} else {
@@ -74,7 +76,7 @@ func (c *checker) service(s *step) {
 			s.hint("Run: inir service install")
 			return
 		}
-		s.fixable("User inir.service missing", "Restored missing user inir.service")
+		c.providerMend(s, "User inir.service missing", "Restored missing user inir.service", "service-sync")
 		written = true
 	}
 
@@ -82,19 +84,20 @@ func (c *checker) service(s *step) {
 	wiringDone := written && strategy != "package-manager" && len(expected) > 0
 	if strategy != "package-manager" {
 		if c.legacyNiriStartup() {
-			s.fixable("Niri still starts the shell itself", "Removed legacy Niri shell startup")
+			c.providerMend(s, "Niri still starts the shell itself", "Removed legacy Niri shell startup", "legacy-startup")
 		}
 		if !isFile(asset) {
 			s.fail("Could not refresh user inir.service from repo")
 			return
 		}
 		if !written && c.serviceSyncChanges(asset, servicePath) {
-			s.fixable("User inir.service differs from repo", "Refreshed user inir.service from repo")
+			c.providerMend(s, "User inir.service differs from repo", "Refreshed user inir.service from repo", "service-sync")
 			written = true
+			wiringDone = len(expected) > 0
 		}
 	}
 	if !wiringDone && c.wiringChanges(servicePath, written) {
-		s.fixable("inir.service is not wired to "+strings.Join(expected, " and "), "Repaired inir.service compositor wiring")
+		c.providerMend(s, "inir.service is not wired to "+strings.Join(expected, " and "), "Repaired inir.service compositor wiring", "service-wiring")
 		wiringDone = true
 	}
 
@@ -146,7 +149,7 @@ func (c *checker) service(s *step) {
 			missing = append(missing, unit)
 		}
 		if len(missing) > 0 {
-			s.fixable("inir.service not wired to "+strings.Join(missing, " "), "Enabled inir.service for "+strings.Join(missing, " "))
+			c.providerMend(s, "inir.service not wired to "+strings.Join(missing, " "), "Enabled inir.service for "+strings.Join(missing, " "), "service-wiring")
 		}
 		if len(stale) > 0 {
 			s.mend("inir.service also starts with "+strings.Join(stale, " "), "The shell starts only with your compositor", func() error {
@@ -371,4 +374,37 @@ func wiredBySystem(unit string) bool {
 		}
 	}
 	return false
+}
+
+// Move only an exact duplicate out of systemd's search path. Preserve it if
+// systemd cannot load the packaged unit; do not restart the user's session.
+func removePackageShadow(local, packaged, asset string) error {
+	if nixManaged(local) || systemdShow("FragmentPath", true) != local ||
+		!sameContent(local, asset) || !sameContent(packaged, asset) {
+		return fmt.Errorf("service unit changed meanwhile")
+	}
+	backup, err := os.MkdirTemp(filepath.Dir(local), ".inir-service-")
+	if err != nil {
+		return err
+	}
+	saved := filepath.Join(backup, "inir.service")
+	if err := os.Rename(local, saved); err != nil {
+		os.Remove(backup)
+		return err
+	}
+	if err := userctl("daemon-reload"); err == nil && systemdShow("FragmentPath", true) == packaged {
+		if err := os.Remove(saved); err != nil {
+			return err
+		}
+		return os.Remove(backup)
+	}
+	if _, err := os.Lstat(local); !os.IsNotExist(err) {
+		return fmt.Errorf("service changed during reload; original retained at %s", saved)
+	}
+	if err := os.Rename(saved, local); err != nil {
+		return fmt.Errorf("restore service from %s: %w", saved, err)
+	}
+	os.Remove(backup)
+	_ = userctl("daemon-reload")
+	return fmt.Errorf("packaged unit did not load; restored local unit")
 }
