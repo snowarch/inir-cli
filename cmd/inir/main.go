@@ -114,6 +114,17 @@ func main() {
 			if code, handled := runWindow(args[0], args[1:]); handled {
 				os.Exit(code)
 			}
+		case "__record":
+			os.Exit(runRecord(args[1:]))
+		case "__recorder-pids":
+			pids := recorderPIDs(session.NewEnv(os.Environ()))
+			for _, pid := range pids {
+				fmt.Println(pid)
+			}
+			if len(pids) == 0 {
+				os.Exit(1)
+			}
+			os.Exit(0)
 		case "__clipboard-copy":
 			os.Exit(runClipboard(args[1:]))
 		case "cleanup-orphans":
