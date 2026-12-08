@@ -250,10 +250,10 @@ func (s *Systemd) Control(timeout time.Duration, args ...string) error {
 
 // A wants plan is shared by the read-only diagnosis and the mutating command.
 // Never remove arbitrary regular files or Home Manager's links.
-type wantsEdit struct{ path, target string }
+type wantsEdit struct{ path, target, previous string }
 
 func (s *Systemd) wantsPlan(userDir, servicePath string, units []string, packaged, add bool) ([]wantsEdit, error) {
-	if len(units) == 0 {
+	if len(units) == 0 && add {
 		return nil, nil
 	}
 	expected := map[string]bool{}
@@ -277,10 +277,14 @@ func (s *Systemd) wantsPlan(userDir, servicePath string, units []string, package
 		if expected[filepath.Base(d)] {
 			continue
 		}
-		if info.Mode()&os.ModeSymlink == 0 || protectedUnitFile(path) {
+		if info.Mode()&os.ModeSymlink == 0 || protectedUnitFile(path) || realpath(d) != filepath.Join(realpath(userDir), filepath.Base(d)) {
 			return nil, fmt.Errorf("non-managed service wiring at %s", path)
 		}
-		edits = append(edits, wantsEdit{path: path})
+		previous, err := os.Readlink(path)
+		if err != nil {
+			return nil, err
+		}
+		edits = append(edits, wantsEdit{path: path, previous: previous})
 	}
 	if !add {
 		return edits, nil
@@ -339,6 +343,9 @@ func (s *Systemd) SyncWants(userDir, servicePath string, units []string, package
 
 // PruneWants removes obsolete wiring without enabling a disabled service.
 func (s *Systemd) PruneWants(userDir, servicePath string, units []string) error {
+	if len(units) == 0 {
+		return nil
+	}
 	edits, err := s.wantsPlan(userDir, servicePath, units, false, false)
 	if err != nil {
 		return err
@@ -346,10 +353,50 @@ func (s *Systemd) PruneWants(userDir, servicePath string, units []string) error 
 	return s.applyWants(edits)
 }
 
+// DisableService stops the unit and removes only user-owned service links.
+// Inspect wiring first so a personal file cannot turn a disable into a partial
+// operation. A failed stop must never be reported as a successful disable.
+func (s *Systemd) DisableService(userDir string) (bool, error) {
+	edits, err := s.wantsPlan(userDir, "", nil, false, false)
+	if err != nil {
+		return false, err
+	}
+	props := s.Show("inir.service", "LoadState", "ActiveState", "MainPID")
+	if props == nil || props["LoadState"] == "" {
+		return false, fmt.Errorf("cannot inspect inir.service")
+	}
+	if props["LoadState"] != "not-found" || props["MainPID"] != "0" || props["ActiveState"] != "inactive" {
+		if err := s.Control(90*time.Second, "stop", "inir.service"); err != nil {
+			return false, err
+		}
+	}
+	props = s.Show("inir.service", "ActiveState", "MainPID")
+	if props["MainPID"] != "0" || (props["ActiveState"] != "inactive" && props["ActiveState"] != "failed") {
+		return false, fmt.Errorf("inir.service did not stop")
+	}
+	if err := s.applyWants(edits); err != nil {
+		return false, err
+	}
+	remaining, err := s.wantsPlan(userDir, "", nil, false, false)
+	if err != nil {
+		return false, err
+	}
+	if len(remaining) != 0 {
+		return false, fmt.Errorf("inir.service wiring changed during disable")
+	}
+	props = s.Show("inir.service", "ActiveState", "MainPID")
+	if props["MainPID"] != "0" || (props["ActiveState"] != "inactive" && props["ActiveState"] != "failed") {
+		return false, fmt.Errorf("inir.service restarted during disable")
+	}
+	return len(edits) != 0, nil
+}
+
 func (s *Systemd) applyWants(edits []wantsEdit) error {
 	for _, edit := range edits {
 		if edit.target == "" {
-			if st, err := os.Lstat(edit.path); err != nil || st.Mode()&os.ModeSymlink == 0 || protectedUnitFile(edit.path) {
+			parent := filepath.Dir(edit.path)
+			previous, err := os.Readlink(edit.path)
+			if err != nil || previous != edit.previous || protectedUnitFile(edit.path) || realpath(parent) != filepath.Join(realpath(filepath.Dir(parent)), filepath.Base(parent)) {
 				return fmt.Errorf("service wiring changed: %s", edit.path)
 			}
 			if err := os.Remove(edit.path); err != nil {

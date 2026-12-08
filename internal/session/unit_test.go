@@ -228,6 +228,76 @@ esac
 	}
 }
 
+func TestDisableService(t *testing.T) {
+	for _, mode := range []string{"success", "stop-failed", "still-running", "personal-file", "external-dir", "missing-unit", "reload-failed"} {
+		t.Run(mode, func(t *testing.T) {
+			u := unitFixture(t)
+			if _, err := u.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(u.UserDir, "niri.service.wants")
+			if mode == "external-dir" {
+				external := t.TempDir()
+				if err := os.Symlink(external, dir); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, "inir.service")
+			if mode == "personal-file" {
+				unitWrite(t, link, "personal")
+			} else if err := os.Symlink(u.Path(), link); err != nil {
+				t.Fatal(err)
+			}
+			personal := filepath.Join(u.UserDir, "inir.service.d", "personal.conf")
+			unitWrite(t, personal, "[Service]\nNice=5\n")
+			bin := filepath.Join(t.TempDir(), "bin", "systemctl")
+			unitWrite(t, bin, `#!/bin/sh
+set -eu
+case "$2" in
+show)
+ if [ "$MODE" = missing-unit ]; then printf 'LoadState=not-found\nActiveState=inactive\nMainPID=0\n';
+ elif [ -f "$MARKER" ] && [ "$MODE" != still-running ]; then printf 'LoadState=loaded\nActiveState=inactive\nMainPID=0\n';
+ else printf 'LoadState=loaded\nActiveState=active\nMainPID=123\n'; fi;;
+stop) touch "$MARKER"; [ "$MODE" != stop-failed ];;
+daemon-reload) [ "$MODE" != reload-failed ];;
+*) exit 1;;
+esac
+`)
+			if err := os.Chmod(bin, 0755); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(t.TempDir(), "stop")
+			t.Setenv("MARKER", marker)
+			t.Setenv("MODE", mode)
+			t.Setenv("PATH", filepath.Dir(bin)+":"+os.Getenv("PATH"))
+			sd := &Systemd{probed: true, usable: true}
+			changed, err := sd.DisableService(u.UserDir)
+			ok := mode == "success" || mode == "missing-unit"
+			if (err == nil) != ok || changed != ok {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			_, linkErr := os.Lstat(link)
+			if os.IsNotExist(linkErr) != (ok || mode == "reload-failed") {
+				t.Fatalf("link: %v", linkErr)
+			}
+			_, stopErr := os.Stat(marker)
+			if (stopErr == nil) != (mode != "missing-unit" && mode != "personal-file" && mode != "external-dir") {
+				t.Fatalf("stop: %v", stopErr)
+			}
+			if unitRead(t, personal) != "[Service]\nNice=5\n" || !isFile(u.Path()) {
+				t.Fatal("unit or personal drop-in changed")
+			}
+			if ok {
+				if changed, err := sd.DisableService(u.UserDir); changed || err != nil {
+					t.Fatalf("repeat: %v %v", changed, err)
+				}
+			}
+		})
+	}
+}
+
 func TestLegacyPinMigration(t *testing.T) {
 	u := unitFixture(t)
 	if _, err := u.Sync(); err != nil {
