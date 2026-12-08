@@ -114,6 +114,8 @@ func main() {
 			if code, handled := runWindow(args[0], args[1:]); handled {
 				os.Exit(code)
 			}
+		case "__clipboard-copy":
+			os.Exit(runClipboard(args[1:]))
 		case "cleanup-orphans":
 			if len(args) == 1 {
 				os.Exit(runCleanupOrphans())
