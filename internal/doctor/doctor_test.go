@@ -413,6 +413,11 @@ func TestOwnRuntime(t *testing.T) {
 	write(t, filepath.Join(runtime, "0.1.0", ".sha256"), "cd\n", 0o644)
 	want(t, "add-on missing", checkStep(c, 15), StatusFixable)
 	write(t, filepath.Join(runtime, "0.1.0", ".qs-rs-webengine.sha256"), "ab\n", 0o644)
+	want(t, "add-on marker alone", checkStep(c, 15), StatusFixable)
+	for _, file := range []string{"qml/QtWebEngine/qmldir", "qml/QtWebChannel/qmldir", "lib/libQt6WebEngineCore.so.6", "libexec/qt.conf", "resources/qtwebengine_resources.pak"} {
+		write(t, filepath.Join(runtime, "0.1.0", file), "fixture", 0o644)
+	}
+	write(t, filepath.Join(runtime, "0.1.0", "libexec/QtWebEngineProcess"), "#!/bin/sh\nexit 0\n", 0o755)
 	want(t, "add-on in", checkStep(c, 15), StatusPass)
 	write(t, filepath.Join(runtime, "0.1.0", "bin", "qs"), "#!/bin/sh\nexit 1\n", 0o755)
 	want(t, "won't start", checkStep(c, 15), StatusFixable)

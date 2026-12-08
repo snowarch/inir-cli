@@ -1085,7 +1085,7 @@ func (c *checker) pendingAddons() []string {
 		if v != true || !isFile(filepath.Join(dir, ".sha256")) {
 			continue
 		}
-		if b, _ := os.ReadFile(filepath.Join(dir, "."+name+".sha256")); strings.TrimSpace(string(b)) == p.Sha256 {
+		if b, _ := os.ReadFile(filepath.Join(dir, "."+name+".sha256")); strings.TrimSpace(string(b)) == p.Sha256 && addonFilesPresent(name, dir) {
 			continue
 		}
 		if p.Title == "" {
@@ -1095,6 +1095,20 @@ func (c *checker) pendingAddons() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Keep the installed-file check aligned with the bundle and prebuilt downloader.
+func addonFilesPresent(name, dir string) bool {
+	if name != "qs-rs-webengine" {
+		return true
+	}
+	for _, file := range []string{"qml/QtWebEngine/qmldir", "qml/QtWebChannel/qmldir", "lib/libQt6WebEngineCore.so.6", "libexec/qt.conf", "resources/qtwebengine_resources.pak"} {
+		st, err := os.Stat(filepath.Join(dir, file))
+		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			return false
+		}
+	}
+	return isExec(filepath.Join(dir, "libexec/QtWebEngineProcess"))
 }
 
 // shellQs is _doctor_qs: the qs the shell runs on, or the one the launcher starts when none runs.
