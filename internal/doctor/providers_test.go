@@ -159,3 +159,42 @@ func TestRetireFailedRuntimeRequiresWorkingFallback(t *testing.T) {
 		t.Fatal("runtime not preserved")
 	}
 }
+
+func TestInstallWebEngineProvider(t *testing.T) {
+	for _, mode := range []string{"matching", "split", "split-old", "old", "provider-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			e, _ := fixture(t)
+			e.SetupDir = e.RuntimeDir
+			if strings.HasPrefix(mode, "split") {
+				write(t, filepath.Join(e.RepoRoot, "shell.qml"), "", 0600)
+				write(t, filepath.Join(e.RepoRoot, ".git"), "", 0600)
+				e.SetupDir = e.RepoRoot
+			}
+			body := `#!/bin/sh
+set -eu
+[ "$1" != -y ] || shift
+[ "$1" = repair-provider ] && [ "$2" = runtime-addon ] && [ "$3" = qs-rs-webengine ]
+printf '%s\n' "$@" > invoked
+`
+			if mode == "provider-failure" {
+				body += "exit 7\n"
+			}
+			if mode != "split-old" && mode != "old" {
+				body += "# runtime-addon) prebuilt_fetch_addon\n# REPO_ROOT=\"$(doctor_payload_root)\"\n"
+			}
+			write(t, filepath.Join(e.SetupDir, "setup"), body, 0700)
+			handled, err := InstallWebEngine(e, nil)
+			if handled != (mode != "old") || (err != nil) != (mode == "split-old" || mode == "provider-failure") {
+				t.Fatalf("handled=%v err=%v", handled, err)
+			}
+			got, readErr := os.ReadFile(filepath.Join(e.SetupDir, "invoked"))
+			if mode == "matching" || mode == "split" || mode == "provider-failure" {
+				if readErr != nil || string(got) != "repair-provider\nruntime-addon\nqs-rs-webengine\n" {
+					t.Fatalf("%s %v", got, readErr)
+				}
+			} else if !os.IsNotExist(readErr) {
+				t.Fatal("legacy provider invoked")
+			}
+		})
+	}
+}

@@ -40,7 +40,7 @@ func (c *checker) providerMend(s *step, problem, fix, action string, args ...str
 
 func payloadProvider(action string) bool {
 	switch action {
-	case "launcher", "desktop-integration", "cli-binary", "runtime-addons", "service-sync":
+	case "launcher", "desktop-integration", "cli-binary", "runtime-addons", "runtime-addon", "service-sync":
 		return true
 	}
 	return false
@@ -74,6 +74,28 @@ func (c *checker) runRepairProvider(action string, args ...string) error {
 		return fmt.Errorf("repair provider %s: %w", action, err)
 	}
 	return nil
+}
+
+// InstallWebEngine uses the installed-generation provider, not a whole update.
+// Older matching payloads keep their bootstrap adapter; a split generation
+// cannot fall back to a setup that would use newer checkout pins.
+func InstallWebEngine(e *Env, out io.Writer) (bool, error) {
+	if e.payloadRoot() == "" {
+		return true, fmt.Errorf("installed runtime payload unavailable")
+	}
+	root := e.SetupDir
+	if e.splitPayload() {
+		root = e.RepoRoot
+	}
+	data, err := os.ReadFile(filepath.Join(root, "setup"))
+	if err != nil || !isExec(filepath.Join(root, "setup")) || !strings.Contains(string(data), "runtime-addon) prebuilt_fetch_addon") {
+		if e.splitPayload() {
+			return true, fmt.Errorf("this setup cannot install WebEngine for the restored generation; restore its matching checkout or update first")
+		}
+		return false, nil
+	}
+	c := &checker{e: e, out: out}
+	return true, c.runRepairProvider("runtime-addon", "qs-rs-webengine")
 }
 
 // Never remove a broken runtime's current link unless a different, usable

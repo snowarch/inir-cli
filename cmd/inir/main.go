@@ -17,6 +17,7 @@ import (
 
 	"github.com/snowarch/inir-cli/internal/activity"
 	"github.com/snowarch/inir-cli/internal/cli"
+	"github.com/snowarch/inir-cli/internal/doctor"
 	"github.com/snowarch/inir-cli/internal/installer"
 	"github.com/snowarch/inir-cli/internal/ipc"
 	"github.com/snowarch/inir-cli/internal/session"
@@ -116,6 +117,27 @@ func main() {
 		case "cleanup-orphans":
 			if len(args) == 1 {
 				os.Exit(runCleanupOrphans())
+			}
+		case "webengine":
+			if len(args) == 1 {
+				e := doctor.NewEnv()
+				if handled, err := doctor.InstallWebEngine(e, os.Stdout); handled {
+					if err != nil {
+						fmt.Fprintln(os.Stderr, "inir webengine:", err)
+						os.Exit(1)
+					}
+					fmt.Println("Qt WebEngine installed; restarting the selected shell")
+					args := []string{}
+					if e.RuntimeDir != "" {
+						args = []string{"-c", e.RuntimeDir}
+					}
+					code, handled := runLifecycle("restart", args)
+					if !handled {
+						fmt.Fprintln(os.Stderr, "WebEngine installed; restart iNiR in its graphical session")
+						os.Exit(1)
+					}
+					os.Exit(code)
+				}
 			}
 		case "service":
 			if code, handled := runService(args[1:]); handled {
