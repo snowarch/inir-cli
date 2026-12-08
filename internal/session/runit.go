@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -232,4 +233,75 @@ func (r Runit) Remove() (string, error) {
 		return r.Dir, fmt.Errorf("service stopped and archived at %s; supervisor shutdown not confirmed: %w", r.Dir, err)
 	}
 	return r.Dir, nil
+}
+
+// Environment finds the runsv that owns this exact service directory. For a
+// stopped shell there is no child environment to inspect; Turnstile supplies
+// its current login environment through chpst's envdir contract.
+func (r Runit) Environment() (Env, error) {
+	if err := r.ownedRun(); err != nil {
+		return nil, err
+	}
+	dir, err := os.Stat(r.Dir)
+	if err != nil {
+		return nil, err
+	}
+	procs, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var owner Env
+	for _, p := range procs {
+		if _, err := strconv.Atoi(p.Name()); err != nil {
+			continue
+		}
+		proc := filepath.Join("/proc", p.Name())
+		comm, err := os.ReadFile(filepath.Join(proc, "comm"))
+		if err != nil || strings.TrimSpace(string(comm)) != "runsv" {
+			continue
+		}
+		cwd, err := os.Stat(filepath.Join(proc, "cwd"))
+		if err != nil || !os.SameFile(dir, cwd) {
+			continue
+		}
+		info, err := os.Stat(proc)
+		if err != nil {
+			continue
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != uint32(os.Getuid()) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(proc, "environ"))
+		if err != nil {
+			return nil, fmt.Errorf("cannot read service supervisor environment: %w", err)
+		}
+		if owner != nil {
+			return nil, fmt.Errorf("multiple supervisors own %s", r.Dir)
+		}
+		owner = NewEnv(strings.Split(string(data), "\x00"))
+	}
+	if owner == nil {
+		return nil, fmt.Errorf("no runsv owns %s", r.Dir)
+	}
+	data, err := os.ReadFile(filepath.Join(r.Dir, "run"))
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(string(data), `exec chpst -e "$TURNSTILE_ENV_DIR"`) {
+		envdir := owner.Get("TURNSTILE_ENV_DIR")
+		if !filepath.IsAbs(envdir) {
+			return nil, fmt.Errorf("Turnstile environment directory is unavailable")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "chpst", "-e", envdir, "/usr/bin/env", "-0")
+		cmd.Env = owner.List()
+		data, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("cannot read Turnstile session environment: %w", err)
+		}
+		owner = NewEnv(strings.Split(string(data), "\x00"))
+	}
+	return owner, nil
 }

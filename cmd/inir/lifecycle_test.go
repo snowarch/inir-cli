@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/snowarch/inir-cli/internal/session"
 )
 
 func TestLifecycleFlags(t *testing.T) {
@@ -54,5 +56,19 @@ func TestServiceWanted(t *testing.T) {
 	}
 	if !serviceWanted(map[string]string{"WantedBy": "default.target niri.service"}) {
 		t.Fatal("missed managed compositor")
+	}
+}
+
+func TestRunitSessionIdentity(t *testing.T) {
+	e := session.Env{"XDG_RUNTIME_DIR": "/tmp/runtime-a", "WAYLAND_DISPLAY": "wayland-1", "XDG_CURRENT_DESKTOP": "niri", "NIRI_SOCKET": "/tmp/niri-a"}
+	for _, tc := range []struct{ key, value string }{{"XDG_RUNTIME_DIR", "/tmp/runtime-b"}, {"WAYLAND_DISPLAY", "wayland-2"}, {"XDG_CURRENT_DESKTOP", "jay"}, {"NIRI_SOCKET", "/tmp/niri-b"}} {
+		m := session.NewEnv(e.List())
+		m[tc.key] = tc.value
+		if runitSameSession(e, m) {
+			t.Errorf("accepted mismatched %s", tc.key)
+		}
+	}
+	if !runitSameSession(e, session.NewEnv(e.List())) {
+		t.Fatal("rejected same session")
 	}
 }

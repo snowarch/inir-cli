@@ -9,18 +9,26 @@ import (
 
 // ConfigDirs lists where an iNiR shell can be installed, in the order the bash
 // launcher resolves them (scripts/inir resolve_config_dir).
-func ConfigDirs() []string {
+func ConfigDirs() []string { return ConfigDirsFrom(os.Getenv) }
+
+// ConfigDirsFrom resolves the payload using the supervisor's own environment.
+func ConfigDirsFrom(get func(string) string) []string {
 	var dirs []string
-	if d := os.Getenv("INIR_RUNTIME_DIR"); d != "" {
+	if d := get("INIR_RUNTIME_DIR"); d != "" {
 		dirs = append(dirs, d)
 	}
-	config := os.Getenv("XDG_CONFIG_HOME")
+	config := get("XDG_CONFIG_HOME")
 	if config == "" {
-		config = filepath.Join(os.Getenv("HOME"), ".config")
+		config = filepath.Join(get("HOME"), ".config")
 	}
 	dirs = append(dirs, filepath.Join(config, "quickshell", "inir"))
-	dirs = append(dirs, envOr("INIR_SYSTEM_RUNTIME_DIR", "/usr/local/share/quickshell/inir"))
-	dirs = append(dirs, envOr("INIR_FALLBACK_SYSTEM_RUNTIME_DIR", "/usr/share/quickshell/inir"))
+	for _, entry := range [][2]string{{"INIR_SYSTEM_RUNTIME_DIR", "/usr/local/share/quickshell/inir"}, {"INIR_FALLBACK_SYSTEM_RUNTIME_DIR", "/usr/share/quickshell/inir"}} {
+		dir := get(entry[0])
+		if dir == "" {
+			dir = entry[1]
+		}
+		dirs = append(dirs, dir)
+	}
 	return dirs
 }
 
