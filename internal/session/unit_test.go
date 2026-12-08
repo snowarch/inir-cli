@@ -358,3 +358,123 @@ func TestManagerSessionRejectsForeignInstance(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveService(t *testing.T) {
+	for _, mode := range []string{"copy", "link", "already-missing", "personal-override", "modified-unit", "modified-managed-override", "external-unit", "external-dropin", "masked", "package", "foreign-provider", "stop-failed", "changed-after-stop", "reload-failed"} {
+		t.Run(mode, func(t *testing.T) {
+			u := unitFixture(t)
+			if mode == "link" || mode == "modified-managed-override" {
+				u.Mode = "repo-link"
+			}
+			if mode != "already-missing" {
+				if _, err := u.Sync(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			personal := filepath.Join(u.UserDir, "inir.service.d", "personal.conf")
+			unitWrite(t, personal, "[Service]\nNice=5\n")
+			switch mode {
+			case "personal-override":
+				unitWrite(t, u.override(), "[Service]\nNice=3\n")
+			case "modified-unit":
+				unitWrite(t, u.Path(), unitRead(t, u.Path())+"\n[Service]\nNice=2\n")
+			case "modified-managed-override":
+				unitWrite(t, u.override(), unitRead(t, u.override())+"\nNice=2\n")
+			case "external-unit", "masked":
+				outside := filepath.Join(t.TempDir(), "service")
+				unitWrite(t, outside, "personal service")
+				if mode == "masked" {
+					outside = "/dev/null"
+				}
+				if err := os.Remove(u.Path()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, u.Path()); err != nil {
+					t.Fatal(err)
+				}
+			case "external-dropin":
+				outside := t.TempDir()
+				if err := os.Rename(filepath.Dir(personal), filepath.Join(outside, "dropins")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(outside, "dropins"), filepath.Dir(personal)); err != nil {
+					t.Fatal(err)
+				}
+				unitWrite(t, u.override(), "[Service]\nNice=3\n")
+			case "package":
+				u.Mode = "package-managed"
+			}
+			wantLink := mode != "already-missing"
+			link := filepath.Join(u.UserDir, "niri.service.wants", "inir.service")
+			if wantLink {
+				if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(u.Path(), link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bin := filepath.Join(t.TempDir(), "bin", "systemctl")
+			unitWrite(t, bin, `#!/bin/sh
+set -eu
+case "$2" in
+show)
+ if [ "$MODE" = foreign-provider ]; then printf 'LoadState=loaded\nFragmentPath=/usr/lib/systemd/user/inir.service\nActiveState=active\nMainPID=123\n';
+ elif [ ! -e "$UNIT" ] && [ ! -L "$UNIT" ]; then printf 'LoadState=not-found\nFragmentPath=\nActiveState=inactive\nMainPID=0\n';
+ elif [ -f "$MARKER" ]; then printf 'LoadState=loaded\nFragmentPath=%s\nActiveState=inactive\nMainPID=0\n' "$UNIT";
+ else printf 'LoadState=loaded\nFragmentPath=%s\nActiveState=active\nMainPID=123\n' "$UNIT"; fi;;
+stop)
+ touch "$MARKER"
+ if [ "$MODE" = changed-after-stop ]; then printf '\nNice=7\n' >> "$UNIT"; fi
+ [ "$MODE" != stop-failed ];;
+daemon-reload) [ "$MODE" != reload-failed ];;
+*) exit 1;;
+esac
+`)
+			if err := os.Chmod(bin, 0755); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(t.TempDir(), "stop")
+			t.Setenv("MODE", mode)
+			t.Setenv("UNIT", u.Path())
+			t.Setenv("MARKER", marker)
+			t.Setenv("PATH", filepath.Dir(bin)+":"+os.Getenv("PATH"))
+			sd := &Systemd{probed: true, usable: true}
+			changed, err := sd.RemoveService(u)
+			ok := mode == "copy" || mode == "link" || mode == "already-missing" || mode == "personal-override"
+			if (err == nil) != ok || changed != (ok && wantLink) {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			_, unitErr := os.Lstat(u.Path())
+			if os.IsNotExist(unitErr) != ok {
+				t.Fatalf("unit: %v", unitErr)
+			}
+			if unitRead(t, personal) != "[Service]\nNice=5\n" {
+				t.Fatal("personal drop-in changed")
+			}
+			if mode == "personal-override" && unitRead(t, u.override()) != "[Service]\nNice=3\n" {
+				t.Fatal("personal override changed")
+			}
+			if mode == "link" {
+				if _, err := os.Lstat(u.override()); !os.IsNotExist(err) {
+					t.Fatalf("managed override remains: %v", err)
+				}
+				if !isFile(u.Asset) {
+					t.Fatal("asset removed")
+				}
+			}
+			if ok {
+				if changed, err := sd.RemoveService(u); err != nil || changed {
+					t.Fatalf("repeat: %v %v", changed, err)
+				}
+			} else if mode != "stop-failed" && mode != "changed-after-stop" && mode != "reload-failed" {
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Fatal("unowned service stopped")
+				}
+				if _, err := os.Lstat(link); err != nil {
+					t.Fatal("unowned wiring removed")
+				}
+			}
+		})
+	}
+}

@@ -15,14 +15,14 @@ import (
 )
 
 // Systemd service installation, wiring and control use the same native unit
-// owner as Doctor. Runit and legacy removal remain separate.
+// owner as Doctor. Runit remains a compatibility adapter.
 func runService(args []string) (int, bool) {
 	action := "status"
 	if len(args) != 0 {
 		action, args = args[0], args[1:]
 	}
 	switch action {
-	case "install", "enable", "disable", "start", "restart", "stop":
+	case "install", "enable", "disable", "start", "restart", "stop", "uninstall", "remove":
 		if len(args) != 0 {
 			return 0, false
 		}
@@ -69,6 +69,18 @@ func runService(args []string) (int, bool) {
 				return ee.ExitCode(), true
 			}
 			return fail(err)
+		}
+		return 0, true
+	}
+	if action == "uninstall" || action == "remove" {
+		changed, err := sd.RemoveService(e.ServiceUnit())
+		if err != nil {
+			return fail(err)
+		}
+		if changed {
+			fmt.Println("Uninstalled inir.service (personal drop-ins preserved)")
+		} else {
+			fmt.Println("inir.service was not installed")
 		}
 		return 0, true
 	}

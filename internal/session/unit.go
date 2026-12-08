@@ -391,6 +391,138 @@ func (s *Systemd) DisableService(userDir string) (bool, error) {
 	return len(edits) != 0, nil
 }
 
+// removalEntry snapshots an owned file before stopping the service. A changed
+// entry must not be removed after a potentially slow systemd transaction.
+type removalEntry struct {
+	path, link string
+	info       os.FileInfo
+	data       []byte
+}
+
+func (e removalEntry) unchanged() bool {
+	info, err := os.Lstat(e.path)
+	if err != nil || !os.SameFile(e.info, info) || protectedUnitFile(e.path) {
+		return false
+	}
+	if e.info.Mode()&os.ModeSymlink != 0 {
+		link, err := os.Readlink(e.path)
+		return err == nil && link == e.link
+	}
+	return fileEquals(e.path, e.data)
+}
+
+func (u ServiceUnit) removalPlan() ([]removalEntry, error) {
+	if u.Mode == "package-managed" {
+		return nil, fmt.Errorf("package-managed service; remove it through the package manager")
+	}
+	var plan []removalEntry
+	for _, path := range []string{u.Path(), u.override()} {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if path == u.override() && realpath(filepath.Dir(path)) != filepath.Join(realpath(u.UserDir), "inir.service.d") {
+			return nil, fmt.Errorf("external service drop-in directory: %s", filepath.Dir(path))
+		}
+		if protectedUnitFile(path) {
+			return nil, fmt.Errorf("protected service file: %s", path)
+		}
+		entry := removalEntry{path: path, info: info}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if path == u.override() {
+				continue
+			} // a personal drop-in link is not ours
+			if u.Asset == "" || !isFile(u.Asset) || realpath(path) != realpath(u.Asset) {
+				return nil, fmt.Errorf("not an iNiR-managed service link: %s", path)
+			}
+			entry.link, err = os.Readlink(path)
+		} else if info.Mode().IsRegular() {
+			entry.data, err = os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			if path == u.override() && !managedUnitOverride(entry.data) {
+				continue
+			}
+			// The installed unit may be a copy or a link from a previous
+			// install mode. Only remove the exact generated content.
+			copyUnit := u
+			copyUnit.Mode = "repo-copy"
+			linkUnit := u
+			linkUnit.Mode = "repo-link"
+			unit, _, readErr := copyUnit.content()
+			if readErr != nil {
+				return nil, readErr
+			}
+			_, override, readErr := linkUnit.content()
+			if readErr != nil {
+				return nil, readErr
+			}
+			want := unit
+			if path == u.override() {
+				want = override
+			}
+			if !bytes.Equal(entry.data, want) {
+				return nil, fmt.Errorf("modified or unrecognized service file: %s; leaving it alone", path)
+			}
+		} else {
+			return nil, fmt.Errorf("not a regular service file: %s", path)
+		}
+		if err != nil {
+			return nil, err
+		}
+		plan = append(plan, entry)
+	}
+	return plan, nil
+}
+
+// RemoveService removes only the generated unit/override, never the user's
+// other drop-ins or a distribution-owned unit. Do not sync before removal:
+// that would overwrite a personal unit just to recognize it as managed.
+func (s *Systemd) RemoveService(u ServiceUnit) (bool, error) {
+	plan, err := u.removalPlan()
+	if err != nil {
+		return false, err
+	}
+	props := s.Show("inir.service", "FragmentPath", "LoadState")
+	if props == nil || props["LoadState"] == "" {
+		return false, fmt.Errorf("cannot inspect inir.service")
+	}
+	if fragment := props["FragmentPath"]; (fragment != "" && realpath(fragment) != realpath(u.Path())) || (fragment == "" && props["LoadState"] != "not-found") {
+		return false, fmt.Errorf("service belongs to another installation or is transient: %s", fragment)
+	}
+	if props["LoadState"] == "masked" {
+		return false, fmt.Errorf("inir.service is masked; leaving it alone")
+	}
+	wiring, err := s.DisableService(u.UserDir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range plan {
+		if !entry.unchanged() || (entry.path == u.override() && realpath(filepath.Dir(entry.path)) != filepath.Join(realpath(u.UserDir), "inir.service.d")) {
+			return false, fmt.Errorf("service file changed during removal: %s", entry.path)
+		}
+	}
+	for _, entry := range plan {
+		if err := os.Remove(entry.path); err != nil {
+			return false, err
+		}
+	}
+	if len(plan) > 0 {
+		if err := s.Reload(); err != nil {
+			return false, err
+		}
+	}
+	props = s.Show("inir.service", "LoadState", "MainPID", "ActiveState")
+	if props["LoadState"] != "not-found" || props["MainPID"] != "0" || props["ActiveState"] != "inactive" {
+		return false, fmt.Errorf("inir.service still available after removal; inspect remaining unit providers")
+	}
+	return wiring || len(plan) > 0, nil
+}
+
 func (s *Systemd) applyWants(edits []wantsEdit) error {
 	for _, edit := range edits {
 		if edit.target == "" {
