@@ -3,7 +3,7 @@ package shell
 import (
 	"crypto/md5"
 	"encoding/hex"
-	"io"
+	"github.com/snowarch/inir-cli/internal/testutil"
 	"net"
 	"os"
 	"os/exec"
@@ -37,46 +37,18 @@ func link(t *testing.T, target, at string) {
 	}
 }
 
-// fakeQS starts a process named qs (a copy of sleep) and returns its pid.
-func fakeQS(t *testing.T) int {
-	t.Helper()
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Skip("no sleep")
-	}
-	src, err := os.Open(sleep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer src.Close()
-	bin := filepath.Join(t.TempDir(), "qs")
-	dst, err := os.OpenFile(bin, os.O_CREATE|os.O_WRONLY, 0o755)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		t.Fatal(err)
-	}
-	dst.Close()
-	cmd := exec.Command(bin, "30")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	// Until its exec the child still carries this test's name.
-	for i := 0; i < 100; i++ {
-		if _, ok := Exe(strconv.Itoa(cmd.Process.Pid)); ok {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return cmd.Process.Pid
+func TestQSFixtureChild(t *testing.T) { testutil.QSChild(t) }
+
+func fakeQS(t *testing.T, byPid, path, id string) int {
+	instance := filepath.Join(filepath.Dir(byPid), "by-id", id)
+	pid := testutil.StartQS(t, instance, path, os.Getenv("WAYLAND_DISPLAY"))
+	link(t, instance, filepath.Join(byPid, strconv.Itoa(pid)))
+	return pid
 }
 
 func TestInstancesFindsALiveWindowByItsPath(t *testing.T) {
 	byPid := layout(t, "/shell/settings.qml")
-	pid := fakeQS(t)
-	link(t, filepath.Join(filepath.Dir(byPid), "by-id", "abc"), filepath.Join(byPid, strconv.Itoa(pid)))
+	pid := fakeQS(t, byPid, "/shell/settings.qml", "abc")
 	if got := Instances("/shell/settings.qml"); len(got) != 1 || got[0] != pid {
 		t.Fatalf("got %v, want [%d]", got, pid)
 	}
@@ -118,8 +90,7 @@ func TestEnvironReadsTheStartEnvironment(t *testing.T) {
 func TestDisplayInstancesDoesNotCrossSessions(t *testing.T) {
 	byPid := layout(t, "/shell/shell.qml")
 	t.Setenv("WAYLAND_DISPLAY", "wayland-1.jay")
-	pid := fakeQS(t)
-	link(t, filepath.Join(filepath.Dir(byPid), "by-id", "abc"), filepath.Join(byPid, strconv.Itoa(pid)))
+	pid := fakeQS(t, byPid, "/shell/shell.qml", "abc")
 	if got := DisplayInstances("/shell/shell.qml", "wayland-1.jay"); len(got) != 1 || got[0] != pid {
 		t.Fatalf("got %v", got)
 	}
@@ -132,9 +103,8 @@ func TestRunningOnDisplayNeedsMatchingLiveIPC(t *testing.T) {
 	dir := t.TempDir()
 	byPid := layout(t, filepath.Join(dir, "shell.qml"))
 	t.Setenv("WAYLAND_DISPLAY", "wayland-1.jay")
-	pid := fakeQS(t)
+	_ = fakeQS(t, byPid, filepath.Join(dir, "shell.qml"), "abc")
 	instance := filepath.Join(filepath.Dir(byPid), "by-id", "abc")
-	link(t, instance, filepath.Join(byPid, strconv.Itoa(pid)))
 	if RunningOnDisplay(dir, "wayland-1.jay") {
 		t.Fatal("process without listening IPC counted")
 	}
@@ -149,5 +119,65 @@ func TestRunningOnDisplayNeedsMatchingLiveIPC(t *testing.T) {
 	l.Close()
 	if RunningOnDisplay(dir, "wayland-1.jay") {
 		t.Fatal("closed IPC counted")
+	}
+}
+
+func TestStopDisplayLeavesForeignInstance(t *testing.T) {
+	path := "/shell/shell.qml"
+	byPid := layout(t, path)
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+	first := fakeQS(t, byPid, path, "abc")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-2")
+	second := fakeQS(t, byPid, path, "def")
+	_ = first
+	if err := StopDisplay(path, "wayland-1"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100 && len(DisplayInstances(path, "wayland-1")) > 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(DisplayInstances(path, "wayland-1")) != 0 {
+		t.Fatal("target instance still alive")
+	}
+	if got := DisplayInstances(path, "wayland-2"); len(got) != 1 || got[0] != second {
+		t.Fatalf("foreign instance changed: %v", got)
+	}
+	if err := StopDisplay(path, ""); err == nil {
+		t.Fatal("accepted empty display")
+	}
+}
+
+func TestInstancesRejectsSameShellIDDifferentPayload(t *testing.T) {
+	path := "/shell/shell.qml"
+	byPid := layout(t, path)
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+	good := fakeQS(t, byPid, path, "abc")
+	foreign := fakeQS(t, byPid, "/other/shell.qml", "def")
+	link(t, filepath.Join(filepath.Dir(byPid), "by-id", "def"), filepath.Join(filepath.Dir(byPid), "by-shell", "w", "def"))
+	if got := Instances(path); len(got) != 1 || got[0] != good {
+		t.Fatalf("cross-payload match: %v", got)
+	}
+	if err := StopDisplay(path, "wayland-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := Instances("/other/shell.qml"); len(got) != 1 || got[0] != foreign {
+		t.Fatalf("foreign payload was affected: %v", got)
+	}
+}
+
+func TestInstancesRejectsStalePIDLink(t *testing.T) {
+	path := "/shell/shell.qml"
+	byPid := layout(t, path)
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+	real := fakeQS(t, byPid, path, "abc")
+	foreign := fakeQS(t, byPid, "/foreign/shell.qml", "def")
+	// A stale by-pid entry points a different live process at the old lock.
+	stale := filepath.Join(byPid, strconv.Itoa(foreign))
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	link(t, filepath.Join(filepath.Dir(byPid), "by-id", "abc"), stale)
+	if got := Instances(path); len(got) != 1 || got[0] != real {
+		t.Fatalf("stale PID accepted: %v", got)
 	}
 }

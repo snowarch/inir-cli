@@ -4,8 +4,8 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/snowarch/inir-cli/internal/testutil"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -78,29 +78,14 @@ func TestNativeMissingShellRepair(t *testing.T) {
 			raw["NIRI_SOCKET"] = filepath.Join(dir, "niri.wayland-1.123.sock")
 			t.Setenv("XDG_RUNTIME_DIR", dir)
 			t.Setenv("INIR_TEST_SHELL", dir)
-			qs := filepath.Join(dir, "bin", "qs")
-			sleep, err := exec.LookPath("sleep")
-			if err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(sleep)
-			if err != nil {
-				t.Fatal(err)
-			}
-			write(t, qs, string(data), 0700)
-			proc := exec.Command(qs, "30")
-			proc.Env = append(os.Environ(), "WAYLAND_DISPLAY=wayland-1")
-			if err := proc.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { proc.Process.Kill(); proc.Wait() })
-			t.Setenv("INIR_TEST_SHELL_PID", strconv.Itoa(proc.Process.Pid))
 			root := filepath.Join(dir, "quickshell")
 			for _, p := range []string{"by-id/abc", "by-pid", "by-path", "by-shell/inir"} {
 				if err := os.MkdirAll(filepath.Join(root, p), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}
+			pid := testutil.StartQS(t, filepath.Join(root, "by-id", "abc"), filepath.Join(e.RuntimeDir, "shell.qml"), "wayland-1")
+			t.Setenv("INIR_TEST_SHELL_PID", strconv.Itoa(pid))
 			sum := md5.Sum([]byte(filepath.Join(e.RuntimeDir, "shell.qml")))
 			if err := os.Symlink(filepath.Join(root, "by-shell/inir"), filepath.Join(root, "by-path", hex.EncodeToString(sum[:]))); err != nil {
 				t.Fatal(err)
@@ -297,3 +282,5 @@ esac
 		})
 	}
 }
+
+func TestQSFixtureChild(t *testing.T) { testutil.QSChild(t) }

@@ -36,16 +36,8 @@ func runSession(args []string) (int, bool) {
 	}
 	e := session.NewEnv(os.Environ())
 	users := shell.ConfigDirs()
-	userRuntime := filepath.Join(e.Get("HOME"), ".config", "quickshell", "inir")
-	if cfg := e.Get("XDG_CONFIG_HOME"); cfg != "" {
-		userRuntime = filepath.Join(cfg, "quickshell", "inir")
-	}
 	launcher := e.Get("INIR_BASH_LAUNCHER")
-	launcherRoot := ""
-	if launcher != "" {
-		launcherRoot = filepath.Dir(filepath.Dir(launcher))
-	}
-	if err := session.SyncPackage(e, launcherRoot, userRuntime); err != nil {
+	if err := syncLaunchPackage(e); err != nil {
 		fmt.Fprintln(os.Stderr, "iNiR:", err)
 		return 1, true
 	}
@@ -53,7 +45,7 @@ func runSession(args []string) (int, bool) {
 	if data == "" {
 		data = filepath.Join(e.Get("HOME"), ".local", "share")
 	}
-	qs := shell.Runtime(data, func(name string) string { p, _ := exec.LookPath(name); return p })
+	qs := shell.LaunchRuntime(data, func(name string) string { p, _ := exec.LookPath(name); return p })
 	if qs == "" {
 		fmt.Fprintln(os.Stderr, "qs not found")
 		return 1, true
@@ -70,19 +62,8 @@ func runSession(args []string) (int, bool) {
 	sd := session.NewSystemd(run)
 	// Helpers orphaned by the previous supervised shell.
 	orphans(run, sd, users).Cleanup()
-	session.HotReload(e, dir)
-	cache := e.Get("XDG_CACHE_HOME")
-	if cache == "" {
-		cache = filepath.Join(e.Get("HOME"), ".cache")
-	}
-	session.CheckABI(qs, cache, os.Stderr)
-	cli, err := os.Executable()
-	if err != nil {
-		cli = os.Args[0]
-	}
-	session.Prepare(e, qs, dir, cli, launcher, sd)
-	if err := waitWayland(e, run); err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+	if err := prepareLaunch(e, qs, dir, run, launcher, sd); err != nil {
+		fmt.Fprintln(os.Stderr, "iNiR:", err)
 		return 1, true
 	}
 	// Under Umbriel: iNiR's config on the first login, the person's Niri keys on every one; under Rin: iNiR's keys,
@@ -103,6 +84,42 @@ func runSession(args []string) (int, bool) {
 		return 1, true
 	}
 	return 0, true
+}
+
+func syncLaunchPackage(e session.Env) error {
+	userRuntime := filepath.Join(e.Get("HOME"), ".config", "quickshell", "inir")
+	if cfg := e.Get("XDG_CONFIG_HOME"); cfg != "" {
+		userRuntime = filepath.Join(cfg, "quickshell", "inir")
+	}
+	launcher := e.Get("INIR_BASH_LAUNCHER")
+	launcherRoot := ""
+	if launcher != "" {
+		launcherRoot = filepath.Dir(filepath.Dir(launcher))
+	}
+	if err := session.SyncPackage(e, launcherRoot, userRuntime); err != nil {
+		return err
+	}
+	return nil
+}
+
+// prepareLaunch applies the same runtime policy to manual and supervised
+// starts, after the target payload and compositor have been resolved.
+func prepareLaunch(e session.Env, qs, dir, run, launcher string, sd *session.Systemd) error {
+	session.HotReload(e, dir)
+	cache := e.Get("XDG_CACHE_HOME")
+	if cache == "" {
+		cache = filepath.Join(e.Get("HOME"), ".cache")
+	}
+	session.CheckABI(qs, cache, os.Stderr)
+	cli, err := os.Executable()
+	if err != nil {
+		cli = os.Args[0]
+	}
+	session.Prepare(e, qs, dir, cli, launcher, sd)
+	if err := waitWayland(e, run); err != nil {
+		return err
+	}
+	return nil
 }
 
 // runCleanupOrphans is `inir cleanup-orphans`, inir.service's ExecStopPost.

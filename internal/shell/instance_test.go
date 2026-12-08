@@ -3,9 +3,11 @@ package shell
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"github.com/snowarch/inir-cli/internal/testutil"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -50,6 +52,12 @@ func TestRunningNeedsALiveSocket(t *testing.T) {
 	}
 
 	sock := fakeInstance(t, runtime, dir)
+	pid := testutil.StartQS(t, filepath.Dir(sock), filepath.Join(dir, "shell.qml"), "wayland-1")
+	byPid := filepath.Join(runtime, "quickshell", "by-pid")
+	if err := os.MkdirAll(byPid, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link(t, filepath.Dir(sock), filepath.Join(byPid, strconv.Itoa(pid)))
 	listener, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

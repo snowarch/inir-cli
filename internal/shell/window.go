@@ -1,51 +1,86 @@
 package shell
 
 import (
-	"crypto/md5"
-	"encoding/hex"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"golang.org/x/sys/unix"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf16"
 )
 
-// Instances lists the live qs processes that run the QML file at path, a shell.qml or one of the windows beside it.
-// Quickshell indexes instances by the md5 of the path it was given (by-path/<md5> -> by-shell/<dir> holding the
-// instance ids) and each process by its pid (by-pid/<pid> -> by-id/<id>); a link left by a process that died, or
-// whose pid went to another program, is not counted.
+// Instances uses the runtime's authoritative lock owner and encoded config
+// path. by-path is only a shortcut to by-shell, which can contain more than
+// one payload with the same shell ID; it is not an ownership proof.
 func Instances(path string) []int {
-	run := filepath.Join(runtimeDir(), "quickshell")
-	sum := md5.Sum([]byte(path))
-	byShell, err := filepath.EvalSymlinks(filepath.Join(run, "by-path", hex.EncodeToString(sum[:])))
-	if err != nil {
-		return nil
-	}
-	entries, err := os.ReadDir(byShell)
-	if err != nil {
-		return nil
-	}
-	ids := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		ids[e.Name()] = true
-	}
-	links, _ := filepath.Glob(filepath.Join(run, "by-pid", "*"))
+	links, _ := filepath.Glob(filepath.Join(runtimeDir(), "quickshell", "by-pid", "*"))
 	var pids []int
 	for _, link := range links {
-		target, err := os.Readlink(link)
-		if err != nil || !ids[filepath.Base(target)] {
+		pid, err := strconv.Atoi(filepath.Base(link))
+		if err != nil || pid <= 0 || !isQSProcess(strconv.Itoa(pid)) {
 			continue
 		}
-		pid, err := strconv.Atoi(filepath.Base(link))
+		instance, err := filepath.EvalSymlinks(link)
 		if err != nil {
 			continue
 		}
-		if _, ok := Exe(strconv.Itoa(pid)); ok {
+		if ownsInstance(instance, path, pid) {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
+}
+
+func ownsInstance(dir, path string, pid int) bool {
+	f, err := os.Open(filepath.Join(dir, "instance.lock"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	lock := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart}
+	if unix.FcntlFlock(f.Fd(), unix.F_GETLK, &lock) != nil || lock.Type == unix.F_UNLCK || int(lock.Pid) != pid {
+		return false
+	}
+	// Quickshell and qs-rs both start InstanceInfo with two QDataStream
+	// QString values: instance ID, then the config path (UTF-16 BE).
+	id, err := instanceString(f)
+	if err != nil || id != filepath.Base(dir) {
+		return false
+	}
+	config, err := instanceString(f)
+	if err != nil || config == "" {
+		return false
+	}
+	canonical := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return real
+		}
+		return filepath.Clean(p)
+	}
+	return canonical(config) == canonical(path)
+}
+
+func instanceString(r io.Reader) (string, error) {
+	var size uint32
+	if err := binary.Read(r, binary.BigEndian, &size); err != nil {
+		return "", err
+	}
+	if size > 65536 || size%2 != 0 {
+		return "", fmt.Errorf("invalid instance string length")
+	}
+	units := make([]uint16, size/2)
+	if err := binary.Read(r, binary.BigEndian, units); err != nil {
+		return "", err
+	}
+	return string(utf16.Decode(units)), nil
 }
 
 func DisplayInstances(path, display string) []int {
@@ -72,8 +107,12 @@ func RunningOnDisplay(realDir, display string) bool {
 	if display == "" {
 		return false
 	}
+	return runningIPC(DisplayInstances(filepath.Join(realDir, "shell.qml"), display))
+}
+
+func runningIPC(pids []int) bool {
 	root := filepath.Join(runtimeDir(), "quickshell", "by-pid")
-	for _, pid := range DisplayInstances(filepath.Join(realDir, "shell.qml"), display) {
+	for _, pid := range pids {
 		instance, err := filepath.EvalSymlinks(filepath.Join(root, strconv.Itoa(pid)))
 		if err != nil {
 			continue
@@ -100,4 +139,27 @@ func Environ(pid int) ([]string, error) {
 		}
 	}
 	return env, nil
+}
+
+// StopDisplay signals only the live instances indexed for this exact payload
+// and display. FindProcess on Linux uses a pidfd where available; recheck
+// the index after opening the handle so a reused PID is not signalled.
+func StopDisplay(path, display string) error {
+	if display == "" {
+		return fmt.Errorf("missing Wayland display")
+	}
+	for _, pid := range DisplayInstances(path, display) {
+		p, err := os.FindProcess(pid)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(DisplayInstances(path, display), pid) {
+			err = p.Signal(syscall.SIGTERM)
+		}
+		p.Release()
+		if err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+	}
+	return nil
 }

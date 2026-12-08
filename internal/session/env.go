@@ -73,7 +73,13 @@ func (e Env) home(key, dir string) string {
 // binary and launcher the shell calls, Qt paths, the compositor's app environment, memory and driver tuning, the
 // platform theme, and what the user manager and Niri publish.
 func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
-	sessionEnvironment(e, sd)
+	// Do not merge the login's compositor variables into a different
+	// graphical session (nested compositor or another seat).
+	manager := sd.Environment()
+	if e.Get("WAYLAND_DISPLAY") == "" || manager["WAYLAND_DISPLAY"] == e.Get("WAYLAND_DISPLAY") ||
+		(desktopIs(e, "jay") && strings.TrimSuffix(e.Get("WAYLAND_DISPLAY"), ".jay") == manager["WAYLAND_DISPLAY"]) {
+		sessionEnvironment(e, sd)
+	}
 	gpuPolicy(e)
 	e["INIR_CLI"] = cli
 	if l := filepath.Join(configDir, "scripts", "inir"); executable(l) {
@@ -127,6 +133,17 @@ func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
 		}
 	}
 	e.setIfEmpty("ELECTRON_OZONE_PLATFORM_HINT", "auto")
+	// Shell layout scales in QML; inherited application DPI overrides must
+	// not rescale the layer surfaces. Shared with manual launches.
+	e["QT_SCALE_FACTOR"] = "1"
+	e["QT_SCALE_FACTOR_ROUNDING_POLICY"] = "RoundPreferFloor"
+	e.Unset("QT_WAYLAND_FORCE_DPI", "QT_FONT_DPI", "QT_AUTO_SCREEN_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "GDK_SCALE", "GDK_DPI_SCALE")
+	const rules = "quickshell.dbus.properties=false;quickshell.dbus.objectmanager.warning=false;qt.qml.settings.warning=false;qt.core.qsettings.warning=false;kf.xmlgui=false;kf.coreaddons=false;kf.config.core=false;kf.iconthemes=false;qt.qpa.wayland.textinput.warning=false"
+	if e.Get("QT_LOGGING_RULES") == "" {
+		e["QT_LOGGING_RULES"] = rules
+	} else if !strings.Contains(";"+e.Get("QT_LOGGING_RULES")+";", ";quickshell.dbus.objectmanager.warning=false;") {
+		e["QT_LOGGING_RULES"] += ";" + rules
+	}
 }
 
 // HotReload turns file watching off for a deployed payload; a git checkout keeps it (live edits).

@@ -96,7 +96,7 @@ func TestPrepareUsesSelectedCompositor(t *testing.T) {
 				t.Fatal(err)
 			}
 			e := Env{"HOME": home, "XDG_RUNTIME_DIR": home, "XDG_CURRENT_DESKTOP": tc.desktop, "WAYLAND_DISPLAY": "wayland-2"}
-			sys := map[string]string{"NIRI_SOCKET": "/stale/niri.sock", "UMBRIEL_SOCKET": "/stale/umbriel.sock", "RIN_SOCKET": "/stale/rin.sock", "HYPRLAND_INSTANCE_SIGNATURE": "stale-hypr"}
+			sys := map[string]string{"WAYLAND_DISPLAY": "wayland-2", "NIRI_SOCKET": "/stale/niri.sock", "UMBRIEL_SOCKET": "/stale/umbriel.sock", "RIN_SOCKET": "/stale/rin.sock", "HYPRLAND_INSTANCE_SIGNATURE": "stale-hypr"}
 			sys[tc.key] = tc.value
 			Prepare(e, "/nonexistent/qs", home, "/bin/inir", "/l/inir", &Systemd{probed: true, env: sys})
 			if e.Get("WAYLAND_DISPLAY") != "wayland-2" || e.Get(tc.key) != tc.value {
@@ -234,5 +234,26 @@ func TestResolveCompositorIsolation(t *testing.T) {
 		if got := Compositor(Resolve(tc.env, sd)); got != tc.want {
 			t.Errorf("%v: got %q want %q", tc.env, got, tc.want)
 		}
+	}
+}
+
+func TestPrepareDoesNotImportForeignSession(t *testing.T) {
+	home := t.TempDir()
+	e := Env{"HOME": home, "XDG_RUNTIME_DIR": home, "WAYLAND_DISPLAY": "wayland-9", "XDG_CURRENT_DESKTOP": "niri", "NIRI_SOCKET": "/nested", "QT_SCALE_FACTOR": "2", "QT_FONT_DPI": "192", "GDK_SCALE": "2", "QT_LOGGING_RULES": "mine=true"}
+	sd := &Systemd{probed: true, env: map[string]string{"WAYLAND_DISPLAY": "wayland-1", "XDG_CURRENT_DESKTOP": "jay", "NIRI_SOCKET": "/host", "PATH": "/host/bin", "DISPLAY": ":0"}}
+	Prepare(e, "/nonexistent/qs", home, "/bin/inir", "", sd)
+	if e.Get("NIRI_SOCKET") != "/nested" || e.Get("WAYLAND_DISPLAY") != "wayland-9" || e.Has("DISPLAY") || strings.Contains(e.Get("PATH"), "/host/bin") {
+		t.Fatalf("foreign session reached nest: %v", e)
+	}
+	if e.Get("QT_SCALE_FACTOR") != "1" || e.Get("QT_SCALE_FACTOR_ROUNDING_POLICY") != "RoundPreferFloor" || e.Has("QT_FONT_DPI") || e.Has("GDK_SCALE") {
+		t.Fatalf("incorrect scaling: %v", e)
+	}
+	rules := e.Get("QT_LOGGING_RULES")
+	if !strings.HasPrefix(rules, "mine=true;") {
+		t.Fatal(rules)
+	}
+	Prepare(e, "/nonexistent/qs", home, "/bin/inir", "", sd)
+	if e.Get("QT_LOGGING_RULES") != rules {
+		t.Fatal("duplicated log rules")
 	}
 }

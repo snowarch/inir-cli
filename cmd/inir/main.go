@@ -73,6 +73,13 @@ func main() {
 			if code, handled := runSession(args[1:]); handled {
 				os.Exit(code)
 			}
+			if code, handled := runLifecycle("run", args[1:]); handled {
+				os.Exit(code)
+			}
+		case "start", "stop", "restart", "kill":
+			if code, handled := runLifecycle(args[0], args[1:]); handled {
+				os.Exit(code)
+			}
 		case "hook":
 			os.Exit(runHook(args[1:]))
 		case "__hook":

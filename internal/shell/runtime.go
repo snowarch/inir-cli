@@ -33,9 +33,7 @@ func RunningExe() (string, bool) {
 
 // Exe is the executable of a live qs process: the runtime a shell or one of its windows runs on.
 func Exe(pid string) (string, bool) {
-	comm, err := os.ReadFile(filepath.Join("/proc", pid, "comm"))
-	// inir's launcher runs it through an inir-shell link (ananicy's `qs` rule nices it).
-	if name := strings.TrimSpace(string(comm)); err != nil || (name != "qs" && name != "inir-shell") {
+	if !isQSProcess(pid) {
 		return "", false
 	}
 	exe, err := os.Readlink(filepath.Join("/proc", pid, "exe"))
@@ -50,12 +48,30 @@ func Exe(pid string) (string, bool) {
 	return "", false
 }
 
+func isQSProcess(pid string) bool {
+	comm, err := os.ReadFile(filepath.Join("/proc", pid, "comm"))
+	if err != nil {
+		return false
+	}
+	switch strings.TrimSpace(string(comm)) {
+	case "qs", "inir-shell", "quickshell":
+		return true
+	}
+	return false
+}
+
 // Runtime is the qs the shell runs on, or the one the launcher starts when none runs (scripts/inir find_qs): the
 // running shell's own binary, INIR_QS_BIN, qs-rs as setup installs it (runtime/current), then Quickshell on PATH.
 func Runtime(dataHome string, lookPath func(string) string) string {
 	if exe, ok := RunningExe(); ok {
 		return exe
 	}
+	return LaunchRuntime(dataHome, lookPath)
+}
+
+// LaunchRuntime selects the next runtime, never an instance on another display
+// or a process still running the previous release.
+func LaunchRuntime(dataHome string, lookPath func(string) string) string {
 	for _, p := range []string{os.Getenv("INIR_QS_BIN"), filepath.Join(dataHome, "inir", "runtime", "current", "bin", "qs")} {
 		if st, err := os.Stat(p); p != "" && err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			return p

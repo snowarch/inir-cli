@@ -2,13 +2,9 @@
 package shell
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"time"
 )
 
 // ConfigDirs lists where an iNiR shell can be installed, in the order the bash
@@ -45,26 +41,7 @@ func Installed(dir string) (string, bool) {
 // on its IPC socket. It reads Quickshell's runtime index instead of spawning
 // `qs list`, which costs as much as the IPC call itself.
 func Running(realDir string) bool {
-	sum := md5.Sum([]byte(filepath.Join(realDir, "shell.qml")))
-	byPath := filepath.Join(runtimeDir(), "quickshell", "by-path", hex.EncodeToString(sum[:]))
-	entries, err := os.ReadDir(byPath)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		// Dial the resolved by-id path: socket addresses are capped at 108 bytes
-		// and the by-path route through two links is the longest spelling.
-		instance, err := filepath.EvalSymlinks(filepath.Join(byPath, e.Name()))
-		if err != nil {
-			continue
-		}
-		conn, err := net.DialTimeout("unix", filepath.Join(instance, "ipc.sock"), 200*time.Millisecond)
-		if err == nil {
-			conn.Close()
-			return true
-		}
-	}
-	return false
+	return runningIPC(Instances(filepath.Join(realDir, "shell.qml")))
 }
 
 func runtimeDir() string {
