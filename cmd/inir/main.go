@@ -110,6 +110,10 @@ func main() {
 			if len(args) == 1 {
 				os.Exit(runCleanupOrphans())
 			}
+		case "service":
+			if code, handled := runService(args[1:]); handled {
+				os.Exit(code)
+			}
 		case "ipc":
 			// `inir ipc TARGET FUNCTION ARGS` names a target outright, so a command of the same name
 			// (settings, hub) does not shadow it; the shell's own calls take this form.

@@ -1,13 +1,11 @@
 package doctor
 
 import (
-	"bytes"
 	"fmt"
 	"github.com/snowarch/inir-cli/internal/session"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 )
@@ -76,7 +74,7 @@ func (c *checker) service(s *step) {
 			s.hint("Run: inir service install")
 			return
 		}
-		c.providerMend(s, "User inir.service missing", "Restored missing user inir.service", "service-sync")
+		s.mend("User inir.service missing", "Restored missing user inir.service", func() error { return c.syncService(true) })
 		written = true
 	}
 
@@ -90,14 +88,17 @@ func (c *checker) service(s *step) {
 			s.fail("Could not refresh user inir.service from repo")
 			return
 		}
-		if !written && c.serviceSyncChanges(asset, servicePath) {
-			c.providerMend(s, "User inir.service differs from repo", "Refreshed user inir.service from repo", "service-sync")
+		if changed, err := c.e.ServiceUnit().NeedsSync(); !written && err != nil {
+			s.fail("Cannot inspect service unit: " + err.Error())
+			return
+		} else if !written && changed {
+			s.mend("User inir.service differs from repo", "Refreshed user inir.service from repo", func() error { return c.syncService(true) })
 			written = true
 			wiringDone = len(expected) > 0
 		}
 	}
 	if !wiringDone && c.wiringChanges(servicePath, written) {
-		c.providerMend(s, "inir.service is not wired to "+strings.Join(expected, " and "), "Repaired inir.service compositor wiring", "service-wiring")
+		s.mend("inir.service is not wired to "+strings.Join(expected, " and "), "Repaired inir.service compositor wiring", func() error { return c.syncService(true) })
 		wiringDone = true
 	}
 
@@ -128,40 +129,6 @@ func (c *checker) service(s *step) {
 		s.warn("systemd is loading inir.service from " + frag)
 	}
 
-	if !wiringDone {
-		var stale, missing []string
-		dirs, _ := filepath.Glob(filepath.Join(userDir, "*.wants"))
-		for _, d := range dirs {
-			if !isDir(d) || !exists(filepath.Join(d, "inir.service")) {
-				continue
-			}
-			if name := strings.TrimSuffix(filepath.Base(d), ".wants"); !slices.Contains(expected, name) {
-				stale = append(stale, name)
-			}
-		}
-		for _, unit := range expected {
-			if exists(filepath.Join(userDir, unit+".wants", "inir.service")) {
-				continue
-			}
-			if strategy == "package-manager" && wiredBySystem(unit) {
-				continue
-			}
-			missing = append(missing, unit)
-		}
-		if len(missing) > 0 {
-			c.providerMend(s, "inir.service not wired to "+strings.Join(missing, " "), "Enabled inir.service for "+strings.Join(missing, " "), "service-wiring")
-		}
-		if len(stale) > 0 {
-			s.mend("inir.service also starts with "+strings.Join(stale, " "), "The shell starts only with your compositor", func() error {
-				for _, unit := range stale {
-					if err := os.Remove(filepath.Join(userDir, unit+".wants", "inir.service")); err != nil {
-						return err
-					}
-				}
-				return userctl("daemon-reload")
-			})
-		}
-	}
 	if session.Compositor(c.e.compositorEnv()) == "jay" {
 		if active == "active" {
 			s.pass("iNiR user service is active; Jay uses compositor startup wiring")
@@ -236,34 +203,86 @@ func (c *checker) legacyNiriStartup() bool {
 	return false
 }
 
-// serviceSyncChanges is whether sync_user_inir_service_from_repo_if_present
-// would write the unit or its override.
-func (c *checker) serviceSyncChanges(asset, target string) bool {
-	launcher := filepath.Join(c.e.BinHome, "inir")
-	override := filepath.Join(filepath.Dir(target), "inir.service.d", "override.conf")
-	if c.e.installModeForSync() == "repo-link" {
-		if !isSymlink(target) || readlinkF(asset) != readlinkF(target) {
-			return true
-		}
-		want := "# Managed locally: iNiR repo-link launcher override\n[Service]\nExecStart=\nExecStart=" + launcher +
-			" run --session\nExecStopPost=\nExecStopPost=-" + launcher + " cleanup-orphans\n"
-		have, err := os.ReadFile(override)
-		return err != nil || string(have) != want
+// ServiceUnit is the common installed-unit contract for Doctor and the CLI.
+func (e *Env) ServiceUnit() session.ServiceUnit {
+	mode := e.installModeForSync()
+	if e.Version().UpdateStrategy() == "package-manager" {
+		mode = "package-managed"
 	}
-	data, err := os.ReadFile(asset)
+	launcher := filepath.Join(e.BinHome, "inir")
+	if override := e.Getenv("INIR_LAUNCHER_PATH"); override != "" {
+		launcher = override
+	}
+	return session.ServiceUnit{Asset: filepath.Join(e.RepoRoot, "assets", "systemd", "inir.service"),
+		UserDir: filepath.Join(e.ConfigHome, "systemd", "user"), Launcher: launcher, Mode: mode}
+}
+
+func (e *Env) SyncServiceUnit(sd *session.Systemd) (string, error) {
+	u := e.ServiceUnit()
+	props := sd.Show("inir.service", "LoadState", "UnitFileState", "NeedDaemonReload")
+	if props == nil {
+		return "", fmt.Errorf("cannot inspect inir.service")
+	}
+	if props["LoadState"] == "masked" || strings.HasPrefix(props["UnitFileState"], "masked") {
+		return "", fmt.Errorf("inir.service is masked")
+	}
+	if u.Mode != "package-managed" && (!isFile(u.Launcher) || !isExec(u.Launcher)) {
+		return "", fmt.Errorf("service launcher is missing or not executable: %s", u.Launcher)
+	}
+	changed, err := u.Sync()
 	if err != nil {
-		return false
+		return "", err
 	}
-	data = regexp.MustCompile(`(?m)^ExecStart=.*$`).ReplaceAllLiteral(data, []byte("ExecStart="+launcher+" run --session"))
-	data = regexp.MustCompile(`(?m)^ExecStopPost=-.*$`).ReplaceAllLiteral(data, []byte("ExecStopPost=-"+launcher+" cleanup-orphans"))
-	have, err := os.ReadFile(target)
-	if isSymlink(target) || err != nil || !bytes.Equal(data, have) {
-		return true
+	if changed || props["NeedDaemonReload"] == "yes" || u.Mode == "repo-link" || u.Mode == "package-managed" {
+		if err := sd.Reload(); err != nil {
+			return "", err
+		}
 	}
-	if o, err := os.ReadFile(override); err == nil && regexp.MustCompile(`(?m)^# Managed locally:`).Match(o) {
-		return true
+	props = sd.Show("inir.service", "LoadState", "FragmentPath")
+	fragment := props["FragmentPath"]
+	if props["LoadState"] != "loaded" || !isFile(fragment) {
+		return "", fmt.Errorf("inir.service did not load; run inir service status")
 	}
-	return false
+	if u.Mode != "package-managed" && readlinkF(fragment) != readlinkF(u.Path()) {
+		return "", fmt.Errorf("systemd loaded an unexpected service unit: %s", fragment)
+	}
+	if u.Mode == "package-managed" && fragment == u.Path() && !nixManaged(fragment) {
+		return "", fmt.Errorf("local unit shadows the package: %s; run inir doctor service", fragment)
+	}
+	if u.Mode != "package-managed" {
+		if err := sd.PruneWants(u.UserDir, fragment, compositorUnits(e.ConfDir, e.ConfigHome)); err != nil {
+			return "", err
+		}
+	}
+	return fragment, nil
+}
+
+func (e *Env) WireService(sd *session.Systemd, servicePath string) error {
+	units := compositorUnits(e.ConfDir, e.ConfigHome)
+	if len(units) == 0 {
+		return nil
+	}
+	return sd.SyncWants(e.ServiceUnit().UserDir, servicePath, units, e.ServiceUnit().Mode == "package-managed")
+}
+
+func (e *Env) EnableService(sd *session.Systemd, servicePath string) error {
+	units := compositorUnits(e.ConfDir, e.ConfigHome)
+	if len(units) == 0 {
+		return fmt.Errorf("no supported compositor service installed")
+	}
+	return sd.SyncWants(e.ServiceUnit().UserDir, servicePath, units, e.ServiceUnit().Mode == "package-managed")
+}
+
+func (c *checker) syncService(wire bool) error {
+	sd := session.NewSystemd(c.e.RuntimeHome)
+	path, err := c.e.SyncServiceUnit(sd)
+	if err != nil {
+		return err
+	}
+	if wire {
+		return c.e.WireService(sd, path)
+	}
+	return nil
 }
 
 // compositorUnits is every compositor iNiR runs on as soon as one is
@@ -330,50 +349,14 @@ func (c *checker) wiringChanges(servicePath string, written bool) bool {
 	if !c.systemd() || (!isFile(servicePath) && !written) {
 		return false
 	}
-	units := compositorUnits(c.e.ConfDir, c.e.ConfigHome)
-	if len(units) == 0 {
-		return false
-	}
-	userDir := filepath.Join(c.e.ConfigHome, "systemd", "user")
-	dirs, _ := filepath.Glob(filepath.Join(userDir, "*.wants"))
-	for _, d := range dirs {
-		if isDir(d) && exists(filepath.Join(d, "inir.service")) && !slices.Contains(units, strings.TrimSuffix(filepath.Base(d), ".wants")) {
-			return true
-		}
-	}
-	packaged := c.e.Version().UpdateStrategy() == "package-manager"
-	for _, unit := range units {
-		link := filepath.Join(userDir, unit+".wants", "inir.service")
-		if isSymlink(link) && readlinkF(link) == readlinkF(servicePath) {
-			continue
-		}
-		if packaged && !isSymlink(link) && wiredBySystem(unit) {
-			continue
-		}
-		return true
-	}
-	return false
+	sd := session.NewSystemd(c.e.RuntimeHome)
+	changed, err := sd.WantsChanges(c.e.ServiceUnit().UserDir, servicePath, compositorUnits(c.e.ConfDir, c.e.ConfigHome), c.e.ServiceUnit().Mode == "package-managed")
+	return err != nil || changed
 }
 
 // nixManaged is setup's nix_managed: a link into the Nix store (a file Home Manager owns).
 func nixManaged(path string) bool {
 	return isSymlink(path) && strings.HasPrefix(readlinkF(path), "/nix/store/")
-}
-
-// wiredBySystem: systemd's own view of a compositor unit, for a package that wires inir.service for everyone
-// (NixOS: /etc/systemd/user/niri.service.wants). It wants inir.service wherever the link lives, or it is not
-// installed and starts nothing yet.
-func wiredBySystem(unit string) bool {
-	out, _ := stdout(5*time.Second, "systemctl", "--user", "show", "-p", "LoadState", "-p", "Wants", unit)
-	for _, line := range lines(out) {
-		if line == "LoadState=not-found" {
-			return true
-		}
-		if v, ok := strings.CutPrefix(line, "Wants="); ok && slices.Contains(strings.Fields(v), "inir.service") {
-			return true
-		}
-	}
-	return false
 }
 
 // Move only an exact duplicate out of systemd's search path. Preserve it if

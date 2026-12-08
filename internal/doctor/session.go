@@ -98,9 +98,13 @@ func (c *checker) freeSpace(s *step) {
 
 // startService brings back a shell that gave up, and says what it printed when it gives up again.
 func (c *checker) startService() error {
-	run(10*time.Second, "systemctl", "--user", "reset-failed", "inir.service")
+	sd := session.NewSystemd(c.e.RuntimeHome)
+	if err := session.MatchManagerSession(c.e.compositorEnv(), sd); err != nil {
+		return err
+	}
+	_ = sd.Control(10*time.Second, "reset-failed", "inir.service")
 	since := time.Now().Format("2006-01-02 15:04:05")
-	if err := userctl("restart", "inir.service"); err != nil {
+	if err := sd.StartService("restart"); err != nil {
 		return fmt.Errorf("%w%s", err, c.lastWords(since))
 	}
 	time.Sleep(4 * time.Second)
