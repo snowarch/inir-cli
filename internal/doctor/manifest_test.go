@@ -1,18 +1,28 @@
 package doctor
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+func manifestPolicy(t *testing.T, root string) {
+	t.Helper()
+	write(t, filepath.Join(root, "sdata/runtime-root-files.txt"), "shell.qml\n", 0o644)
+	write(t, filepath.Join(root, "sdata/runtime-payload-dirs.txt"), "modules\nservices\nsdata\n", 0o644)
+	write(t, filepath.Join(root, "sdata/runtime-exclusions.json"), `{"excludedNames":[],"excludedNamePrefixes":[],"excludedNameSuffixes":[],"excludedPaths":[],"excludedDirectorySuffixes":{}}`, 0o644)
+}
+
 func TestManifestRepair(t *testing.T) {
 	e, c := fixture(t)
 	path := filepath.Join(e.RuntimeDir, ".inir-manifest")
 	helper := filepath.Join(e.RuntimeDir, "sdata/lib/runtime-payload.sh")
-	entry := "shell.qml:" + strings.Repeat("a", 64) + "\n"
-	write(t, helper, `runtime_payload() { [ "$1" = manifest ] && [ "$2" = --root ] && [ -f "$3/shell.qml" ] && printf '%s\n' 'shell.qml:`+strings.Repeat("a", 64)+`'; }`, 0o644)
+	entry := fmt.Sprintf("shell.qml:%x\n", sha256.Sum256(nil))
+	manifestPolicy(t, e.RuntimeDir)
+	write(t, helper, "exit 99\n", 0o644)
 	want(t, "missing", checkStep(c, 10), StatusFixable)
 	if exists(path) {
 		t.Fatal("check-only created manifest")
@@ -21,7 +31,7 @@ func TestManifestRepair(t *testing.T) {
 		t.Fatal(r)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || !strings.HasPrefix(string(data), "# inir-manifest v2\n") || !strings.Contains(string(data), "# commit: unknown\n") || !strings.HasSuffix(string(data), entry) {
+	if err != nil || !strings.HasPrefix(string(data), "# inir-manifest v2\n") || !strings.Contains(string(data), "# commit: unknown\n") || !strings.Contains(string(data), entry) {
 		t.Fatalf("invalid manifest: %s (%v)", data, err)
 	}
 	want(t, "repeated", checkStep(c, 10), StatusPass)
@@ -35,22 +45,29 @@ func TestManifestRepair(t *testing.T) {
 }
 
 func TestManifestFailureAndNoOverwrite(t *testing.T) {
-	for _, tc := range []struct {
-		name, body string
-	}{
-		{"failed helper", "runtime_payload() { printf 'partial\\n'; return 1; }"},
-		{"empty output", "runtime_payload() { :; }"},
-		{"missing shell hash", "runtime_payload() { echo 'shell.qml:'; }"},
-		{"concurrent publication", `runtime_payload() { printf 'existing\n' > "$3/.inir-manifest"; printf '%s\n' 'shell.qml:` + strings.Repeat("a", 64) + `'; }`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, kind := range []string{"missing policy", "invalid policy", "empty list", "unsafe link", "existing manifest"} {
+		t.Run(kind, func(t *testing.T) {
 			e, c := fixture(t)
 			path := filepath.Join(e.RuntimeDir, ".inir-manifest")
-			write(t, filepath.Join(e.RuntimeDir, "sdata/lib/runtime-payload.sh"), tc.body, 0o644)
-			if r := mendStep(c, 10); r.Status != StatusFail {
-				t.Fatal(r)
+			if kind != "missing policy" {
+				manifestPolicy(t, e.RuntimeDir)
 			}
-			if tc.name == "concurrent publication" {
+			switch kind {
+			case "invalid policy":
+				write(t, filepath.Join(e.RuntimeDir, "sdata/runtime-exclusions.json"), "{}", 0o644)
+			case "empty list":
+				write(t, filepath.Join(e.RuntimeDir, "sdata/runtime-root-files.txt"), "", 0o644)
+			case "unsafe link":
+				if err := os.Symlink(e.Home, filepath.Join(e.RuntimeDir, "services/escape")); err != nil {
+					t.Fatal(err)
+				}
+			case "existing manifest":
+				write(t, path, "existing\n", 0o644)
+			}
+			if err := c.createManifest(e.RuntimeDir, realpath(e.RuntimeDir)); err == nil {
+				t.Fatal("invalid repair succeeded")
+			}
+			if kind == "existing manifest" {
 				data, _ := os.ReadFile(path)
 				if string(data) != "existing\n" {
 					t.Fatal("concurrent manifest overwritten")
@@ -60,6 +77,46 @@ func TestManifestFailureAndNoOverwrite(t *testing.T) {
 			}
 			if leftovers, _ := filepath.Glob(path + ".*"); len(leftovers) != 0 {
 				t.Fatal(leftovers)
+			}
+		})
+	}
+}
+
+func TestManifestPreservesRegisteredPluginLinks(t *testing.T) {
+	for _, kind := range []string{"registered", "unregistered", "foreign target", "invalid registry"} {
+		t.Run(kind, func(t *testing.T) {
+			e, c := fixture(t)
+			manifestPolicy(t, e.RuntimeDir)
+			plugin := filepath.Join(e.DataHome, "inir", "plugins", "sample")
+			if kind == "foreign target" {
+				plugin = filepath.Join(e.Home, "foreign")
+			}
+			write(t, filepath.Join(plugin, "Main.qml"), "plugin\n", 0o644)
+			if err := os.Symlink(plugin, filepath.Join(e.RuntimeDir, "modules/sample")); err != nil {
+				t.Fatal(err)
+			}
+			if kind != "unregistered" {
+				registry := `{"schema":1,"items":{"sample":{"kind":"component","version":"1.0.0","provides":"modules/sample"}}}`
+				if kind == "invalid registry" {
+					registry = `{}`
+				}
+				write(t, filepath.Join(e.StateHome, "inir/hub/installed.json"), registry, 0o644)
+			}
+			err := c.createManifest(e.RuntimeDir, realpath(e.RuntimeDir))
+			if kind == "registered" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, _ := os.ReadFile(filepath.Join(e.RuntimeDir, ".inir-manifest"))
+				if strings.Contains(string(data), "modules/sample") {
+					t.Fatal("plugin became part of the base manifest")
+				}
+			} else if err == nil {
+				t.Fatal("unknown plugin link accepted")
+			}
+			data, _ := os.ReadFile(filepath.Join(plugin, "Main.qml"))
+			if string(data) != "plugin\n" {
+				t.Fatal("plugin content changed")
 			}
 		})
 	}

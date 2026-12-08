@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"github.com/snowarch/inir-cli/internal/buildinfo"
@@ -20,6 +21,7 @@ import (
 	"github.com/snowarch/inir-cli/internal/doctor"
 	"github.com/snowarch/inir-cli/internal/installer"
 	"github.com/snowarch/inir-cli/internal/ipc"
+	"github.com/snowarch/inir-cli/internal/payload"
 	"github.com/snowarch/inir-cli/internal/session"
 	"github.com/snowarch/inir-cli/internal/shell"
 )
@@ -214,6 +216,9 @@ func main() {
 				}
 			}
 		case "cli":
+			if len(args) >= 2 && args[1] == "runtime-payload" {
+				os.Exit(payload.Command(context.Background(), args[2:], os.Stdin, os.Stdout, os.Stderr))
+			}
 			if len(args) == 2 && args[1] == "version" {
 				fmt.Println("inir-cli", buildinfo.String())
 				os.Exit(0)

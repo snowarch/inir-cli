@@ -655,6 +655,43 @@ func (e *Env) loadRecords() (map[string]Record, error) {
 	return loadRecordsFile(filepath.Join(e.State, "installed.json"))
 }
 
+func (e *Env) PayloadLinks() (map[string]string, error) {
+	records, err := e.loadRecords()
+	if err != nil {
+		return nil, err
+	}
+	links := make(map[string]string)
+	for id, record := range records {
+		kind, _ := KindOf(record.Kind)
+		if !kind.Plugin {
+			continue
+		}
+		name := "modules/" + id
+		location := filepath.Join(e.Shell, name)
+		link, err := os.Readlink(location)
+		if err != nil {
+			if info, statErr := os.Lstat(location); statErr == nil && info.Mode()&os.ModeSymlink == 0 || errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		actual := link
+		if !filepath.IsAbs(actual) {
+			actual = filepath.Join(filepath.Dir(location), actual)
+		}
+		want := e.target(record.Kind, id)
+		if filepath.Clean(actual) != filepath.Clean(want) {
+			got, gotErr := filepath.EvalSymlinks(actual)
+			expected, wantErr := filepath.EvalSymlinks(want)
+			if gotErr != nil || wantErr != nil || got != expected {
+				continue
+			}
+		}
+		links[name] = link
+	}
+	return links, nil
+}
+
 func loadRecordsFile(filename string) (map[string]Record, error) {
 	out := map[string]Record{}
 	b, err := os.ReadFile(filename)
