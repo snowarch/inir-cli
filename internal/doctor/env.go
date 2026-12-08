@@ -291,6 +291,24 @@ func (e *Env) installModeForSync() string {
 	return "unknown"
 }
 
+// A repo-copy can be older than its checkout after a failed update or rollback.
+// Repair assets and pins must come from the installed payload, not the update source.
+func (e *Env) payloadRoot() string {
+	if e.RuntimeDir != "" {
+		return e.RuntimeDir
+	}
+	switch e.Version().InstallMode() {
+	case "repo-copy", "package-managed":
+		return ""
+	}
+	return e.RepoRoot
+}
+
+func (e *Env) splitPayload() bool {
+	root := e.payloadRoot()
+	return isCheckout(e.RepoRoot) && (root == "" || realpath(root) != realpath(e.RepoRoot))
+}
+
 // DetectOS is detect_distro's OS_GROUP_ID (sdata/lib/dist-determine.sh), in
 // the same order: aerynos, arch, fedora, debian/ubuntu, opensuse, void, gentoo, nixos, alpine.
 func DetectOS() string {

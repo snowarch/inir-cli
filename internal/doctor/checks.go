@@ -686,7 +686,12 @@ func (c *checker) launcher(s *step) {
 	strategy := c.e.Version().UpdateStrategy()
 	cmd := lookPath("inir")
 	expected := filepath.Join(c.e.BinHome, "inir")
-	repoLauncher := filepath.Join(c.e.RepoRoot, "scripts", "inir")
+	payload := c.e.payloadRoot()
+	if payload == "" && strategy != "package-manager" {
+		s.fail("Installed payload is missing; repair the installation before refreshing its launcher")
+		return
+	}
+	repoLauncher := filepath.Join(payload, "scripts", "inir")
 	runtimeLauncher := filepath.Join(c.e.RuntimeDir, "scripts", "inir")
 
 	if strategy == "package-manager" {
@@ -711,7 +716,7 @@ func (c *checker) launcher(s *step) {
 		c.providerMend(s, "Launcher missing: "+expected, "Installed launcher to "+expected, "launcher")
 		refreshed = true
 	} else if !sameContent(repoLauncher, expected) {
-		c.providerMend(s, "Launcher content differs from repo", "Refreshed launcher from repo", "launcher")
+		c.providerMend(s, "Launcher content differs from installed payload", "Refreshed launcher from installed payload", "launcher")
 		refreshed = true
 	}
 	if cmd == "" {
@@ -722,7 +727,7 @@ func (c *checker) launcher(s *step) {
 	if real == "" {
 		real = cmd
 	}
-	// After the refresh the launcher on PATH is the repo's, when it is that one.
+	// After the refresh the launcher on PATH belongs to the installed payload.
 	if cmd != "" && !(refreshed && real == readlinkF(expected)) && !sameContent(repoLauncher, real) {
 		s.fail("PATH resolves an outdated launcher: " + cmd)
 		s.hint("Expected launcher content from " + repoLauncher)
@@ -740,8 +745,8 @@ func (c *checker) binaryBehind() bool {
 	exe, err := os.Executable()
 	installed := filepath.Join(c.e.DataHome, "inir", "cli", "inir")
 	if err != nil || strings.TrimSuffix(exe, " (deleted)") != installed || buildinfo.Version == "dev" ||
-		c.e.Getenv("INIR_FETCH_CLI") == "0" || c.repoRoot() == "" ||
-		!readJSON(filepath.Join(c.repoRoot(), "sdata", "prebuilt.json"), &pins) {
+		c.e.Getenv("INIR_FETCH_CLI") == "0" || c.e.payloadRoot() == "" ||
+		!readJSON(filepath.Join(c.e.payloadRoot(), "sdata", "prebuilt.json"), &pins) {
 		return false
 	}
 	version, code := stdout(5*time.Second, installed, "cli", "version")
@@ -757,9 +762,9 @@ func (c *checker) binaryBehind() bool {
 func (c *checker) desktopIntegrationStale() bool {
 	launcher := filepath.Join(c.e.BinHome, "inir")
 	// The app icon: assets/icons/inir.svg (a base before 2.34 shipped a symbolic one under another name).
-	icon := filepath.Join(c.e.RepoRoot, "assets", "icons", "inir.svg")
+	icon := filepath.Join(c.e.payloadRoot(), "assets", "icons", "inir.svg")
 	if !isFile(icon) {
-		icon = filepath.Join(c.e.RepoRoot, "assets", "icons", "desktop-symbolic.svg")
+		icon = filepath.Join(c.e.payloadRoot(), "assets", "icons", "desktop-symbolic.svg")
 	}
 	if isFile(icon) {
 		target := filepath.Join(c.e.DataHome, "icons", "hicolor", "scalable", "apps", "inir.svg")
@@ -768,7 +773,7 @@ func (c *checker) desktopIntegrationStale() bool {
 		}
 	}
 	for _, name := range []string{"inir", "inir-settings"} {
-		src := filepath.Join(c.e.RepoRoot, "assets", "applications", name+".desktop")
+		src := filepath.Join(c.e.payloadRoot(), "assets", "applications", name+".desktop")
 		data, err := os.ReadFile(src)
 		if err != nil {
 			continue
@@ -1061,7 +1066,7 @@ func (c *checker) pendingAddons() []string {
 	var pins struct {
 		Parts map[string]struct{ Dest, With, When, Title, Version, Sha256 string } `json:"parts"`
 	}
-	if c.repoRoot() == "" || !readJSON(filepath.Join(c.repoRoot(), "sdata", "prebuilt.json"), &pins) {
+	if c.e.payloadRoot() == "" || !readJSON(filepath.Join(c.e.payloadRoot(), "sdata", "prebuilt.json"), &pins) {
 		return nil
 	}
 	var cfg map[string]any

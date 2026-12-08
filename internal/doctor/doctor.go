@@ -75,7 +75,7 @@ func Run(e *Env, o Options) *Report {
 	if o.Fix {
 		r.Mode = "fix"
 	}
-	if o.Fix && len(o.Only) == 0 && !c.hasRepairProviders() && !c.bashDoctorTakesSteps() && isExec(filepath.Join(c.e.SetupDir, "setup")) {
+	if o.Fix && len(o.Only) == 0 && !c.e.splitPayload() && !c.hasRepairProviders() && !c.bashDoctorTakesSteps() && isExec(filepath.Join(c.e.SetupDir, "setup")) {
 		// A shell from before `setup doctor --only`: its doctor runs whole, once, as
 		// it always did, and the report is what Go sees afterwards.
 		c.bashWholeDoctor(o)
@@ -123,7 +123,7 @@ func (c *checker) repair(st Step, before StepResult, o Options) StepResult {
 	var repaired []Line
 	now := before
 	status := Status("")
-	if st.Fixer && needsBash(before) && !c.hasRepairProviders() {
+	if st.Fixer && needsBash(before) && !c.hasRepairProviders() && !(c.e.splitPayload() && (st.N == 6 || st.N == 11 || st.N == 15)) {
 		said, ok := c.bashStep(st.N, o)
 		now = c.look(st)
 		if !ok {
@@ -227,11 +227,15 @@ func (c *checker) bashDoctorTakesSteps() bool {
 }
 
 func (c *checker) setupCommand(o Options, args ...string) *exec.Cmd {
+	return c.setupCommandAt(c.e.SetupDir, o, args...)
+}
+
+func (c *checker) setupCommandAt(root string, o Options, args ...string) *exec.Cmd {
 	if o.Yes {
 		args = append([]string{"-y"}, args...)
 	}
-	cmd := exec.Command(filepath.Join(c.e.SetupDir, "setup"), args...)
-	cmd.Dir = c.e.SetupDir
+	cmd := exec.Command(filepath.Join(root, "setup"), args...)
+	cmd.Dir = root
 	wd, _ := os.Getwd()
 	cmd.Env = append(os.Environ(), "INIR_INVOKED_FROM="+wd, "INIR_CLI_DELEGATED=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, o.Out, o.Out
@@ -294,8 +298,8 @@ func (c *checker) rebuildForQt(out io.Writer) {
 	}
 	fmt.Fprintf(out, "\n  Quickshell was built for another Qt version: %s\n", msg)
 	fmt.Fprintln(out, "  Quickshell uses Qt internals and asks to be rebuilt after every Qt update. Until then it can crash.")
-	launcher := filepath.Join(c.repoRoot(), "scripts", "inir")
-	if c.repoRoot() == "" || !isFile(launcher) {
+	launcher := filepath.Join(c.e.payloadRoot(), "scripts", "inir")
+	if c.e.payloadRoot() == "" || !isFile(launcher) {
 		return
 	}
 	cmd := exec.Command("bash", launcher, "doctor", "--fix-abi")

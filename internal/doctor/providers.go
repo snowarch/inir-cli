@@ -23,6 +23,12 @@ func (c *checker) hasRepairProviders() bool {
 }
 
 func (c *checker) providerMend(s *step, problem, fix, action string, args ...string) {
+	// A legacy whole-step repair reads the checkout, even when the installed
+	// runtime was rolled back. Do not silently replace its assets or pins.
+	if c.e.splitPayload() && payloadProvider(action) {
+		s.mend(problem, fix, func() error { return c.runRepairProvider(action, args...) })
+		return
+	}
 	if !c.hasRepairProviders() {
 		s.fixable(problem, fix)
 		return
@@ -30,6 +36,14 @@ func (c *checker) providerMend(s *step, problem, fix, action string, args ...str
 	s.mend(problem, fix, func() error {
 		return c.runRepairProvider(action, args...)
 	})
+}
+
+func payloadProvider(action string) bool {
+	switch action {
+	case "launcher", "desktop-integration", "cli-binary", "runtime-addons", "service-sync":
+		return true
+	}
+	return false
 }
 
 func (c *checker) runRepairProvider(action string, args ...string) error {
@@ -41,7 +55,21 @@ func (c *checker) runRepairProvider(action string, args ...string) error {
 	if !c.asks {
 		argv = append([]string{"-y"}, argv...)
 	}
-	cmd := c.setupCommand(Options{Out: out}, append(argv, args...)...)
+	root := c.e.SetupDir
+	if c.e.splitPayload() && payloadProvider(action) {
+		if c.e.payloadRoot() == "" {
+			return fmt.Errorf("installed payload unavailable for %s", action)
+		}
+		// The checkout's provider explicitly resolves the installed payload.
+		// Older providers cannot make this promise; never fall back to them.
+		root = c.e.RepoRoot
+		path := filepath.Join(root, "setup")
+		data, err := os.ReadFile(path)
+		if err != nil || !isExec(path) || !strings.Contains(string(data), "REPO_ROOT=\"$(doctor_payload_root)\"") {
+			return fmt.Errorf("this setup cannot repair assets of a different installed generation; run inir update or restore its matching checkout")
+		}
+	}
+	cmd := c.setupCommandAt(root, Options{Out: out}, append(argv, args...)...)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("repair provider %s: %w", action, err)
 	}

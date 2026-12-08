@@ -38,7 +38,7 @@ func (c *checker) service(s *step) {
 		return
 	}
 
-	asset := filepath.Join(c.e.RepoRoot, "assets", "systemd", "inir.service")
+	asset := c.e.ServiceUnit().Asset
 	written := false // the doctor writes the unit before it reads systemd's view of it
 	if strategy == "package-manager" {
 		frag := systemdShow("FragmentPath", true)
@@ -92,7 +92,7 @@ func (c *checker) service(s *step) {
 			s.fail("Cannot inspect service unit: " + err.Error())
 			return
 		} else if !written && changed {
-			s.mend("User inir.service differs from repo", "Refreshed user inir.service from repo", func() error { return c.syncService(true) })
+			s.mend("User inir.service differs from installed payload", "Refreshed user inir.service from installed payload", func() error { return c.syncService(true) })
 			written = true
 			wiringDone = len(expected) > 0
 		}
@@ -107,7 +107,7 @@ func (c *checker) service(s *step) {
 	kill := systemdShow("KillMode", false)
 	frag := systemdShow("FragmentPath", false)
 	if written {
-		// After the doctor writes the unit and reloads, systemd reads the repo's.
+		// After the doctor writes the unit and reloads, systemd reads the installed payload's.
 		kill = unitKillMode(asset)
 		frag = servicePath
 	}
@@ -213,7 +213,11 @@ func (e *Env) ServiceUnit() session.ServiceUnit {
 	if override := e.Getenv("INIR_LAUNCHER_PATH"); override != "" {
 		launcher = override
 	}
-	return session.ServiceUnit{Asset: filepath.Join(e.RepoRoot, "assets", "systemd", "inir.service"),
+	asset := ""
+	if root := e.payloadRoot(); root != "" {
+		asset = filepath.Join(root, "assets", "systemd", "inir.service")
+	}
+	return session.ServiceUnit{Asset: asset,
 		UserDir: filepath.Join(e.ConfigHome, "systemd", "user"), Launcher: launcher, Mode: mode}
 }
 

@@ -82,6 +82,58 @@ esac
 	}
 }
 
+func TestInstalledPayloadAfterRollback(t *testing.T) {
+	e, c := fixture(t)
+	write(t, filepath.Join(e.ConfDir, "version.json"), `{"version":"3.1.1","commit":"12345678","installMode":"repo-copy"}`, 0600)
+	write(t, filepath.Join(e.RepoRoot, "shell.qml"), "", 0600)
+	if err := os.MkdirAll(filepath.Join(e.RepoRoot, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	e.SetupDir = e.RuntimeDir
+	source := filepath.Join(e.RuntimeDir, "scripts", "inir")
+	launcher := filepath.Join(e.BinHome, "inir")
+	write(t, source, "#!/bin/sh\n# installed\n", 0755)
+	write(t, launcher, "#!/bin/sh\n# installed\n", 0755)
+	write(t, filepath.Join(e.RepoRoot, "scripts", "inir"), "#!/bin/sh\n# candidate\n", 0755)
+	unit := "[Service]\nExecStart=/usr/bin/inir run --session\nExecStopPost=-/usr/bin/inir cleanup-orphans\n"
+	write(t, filepath.Join(e.RuntimeDir, "assets/systemd/inir.service"), unit, 0644)
+	write(t, filepath.Join(e.RepoRoot, "assets/systemd/inir.service"), unit+"Environment=NEW=1\n", 0644)
+	t.Setenv("PATH", e.BinHome+":"+os.Getenv("PATH"))
+	// The restored launcher and service asset come from the same generation.
+	want(t, "restored launcher", checkStep(c, 6), StatusPass)
+	u := e.ServiceUnit()
+	if u.Asset != filepath.Join(e.RuntimeDir, "assets/systemd/inir.service") {
+		t.Fatalf("wrong service asset: %s", u.Asset)
+	}
+	if _, err := u.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(u.Path()); err != nil || strings.Contains(string(data), "NEW=1") {
+		t.Fatalf("mixed generation unit: %s, %v", data, err)
+	}
+	t.Setenv("TEST_PAYLOAD_LAUNCHER", source)
+	t.Setenv("TEST_LAUNCHER", launcher)
+	t.Setenv("TEST_PROVIDER_MARKER", filepath.Join(e.Home, "called"))
+	write(t, filepath.Join(e.RuntimeDir, "setup"), "#!/bin/sh\nexit 9\n", 0700)
+	write(t, filepath.Join(e.RepoRoot, "setup"), "#!/bin/sh\ntouch \"$TEST_PROVIDER_MARKER\"\nexit 9\n", 0700)
+	write(t, launcher, "#!/bin/sh\n# broken\n", 0755)
+	if r := mendStep(c, 6); r.Status != StatusFail || exists(filepath.Join(e.Home, "called")) {
+		t.Fatalf("unsafe legacy provider invoked: %+v", r)
+	}
+	write(t, filepath.Join(e.RepoRoot, "setup"), `#!/bin/sh
+# REPO_ROOT="$(doctor_payload_root)"
+set -eu
+[ "$1" = -y ] && [ "$2" = repair-provider ] && [ "$3" = launcher ]
+cp "$TEST_PAYLOAD_LAUNCHER" "$TEST_LAUNCHER"
+`, 0700)
+	if r := mendStep(c, 6); r.Status != StatusFixed || !sameContent(source, launcher) {
+		t.Fatalf("payload provider failed: %+v", r)
+	}
+	want(t, "idempotent", checkStep(c, 6), StatusPass)
+	e.RuntimeDir = ""
+	want(t, "missing copied payload", checkStep(c, 6), StatusFail)
+}
+
 func TestRetireFailedRuntimeRequiresWorkingFallback(t *testing.T) {
 	e, c := fixture(t)
 	root := filepath.Join(e.DataHome, "inir/runtime")
