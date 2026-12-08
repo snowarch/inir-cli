@@ -22,6 +22,7 @@ import (
 	"github.com/snowarch/inir-cli/internal/installer"
 	"github.com/snowarch/inir-cli/internal/ipc"
 	"github.com/snowarch/inir-cli/internal/payload"
+	"github.com/snowarch/inir-cli/internal/prebuilt"
 	"github.com/snowarch/inir-cli/internal/session"
 	"github.com/snowarch/inir-cli/internal/shell"
 )
@@ -181,27 +182,24 @@ func main() {
 		case "webengine":
 			if len(args) == 1 {
 				e := doctor.NewEnv()
-				if handled, err := doctor.InstallWebEngine(e, os.Stdout); handled {
-					if err != nil {
-						fmt.Fprintln(os.Stderr, "inir webengine:", err)
-						var exitErr *exec.ExitError
-						if errors.As(err, &exitErr) && exitErr.ExitCode() == 25 {
-							os.Exit(25)
-						}
-						os.Exit(1)
+				if err := doctor.InstallWebEngine(e, os.Stdout); err != nil {
+					fmt.Fprintln(os.Stderr, "inir webengine:", err)
+					if errors.Is(err, prebuilt.ErrDownload) {
+						os.Exit(25)
 					}
-					fmt.Println("Qt WebEngine installed; restarting the selected shell")
-					args := []string{}
-					if e.RuntimeDir != "" {
-						args = []string{"-c", e.RuntimeDir}
-					}
-					code, handled := runLifecycle("restart", args)
-					if !handled {
-						fmt.Fprintln(os.Stderr, "WebEngine installed; restart iNiR in its graphical session")
-						os.Exit(1)
-					}
-					os.Exit(code)
+					os.Exit(1)
 				}
+				fmt.Println("Qt WebEngine installed; restarting the selected shell")
+				args := []string{}
+				if e.RuntimeDir != "" {
+					args = []string{"-c", e.RuntimeDir}
+				}
+				code, handled := runLifecycle("restart", args)
+				if !handled {
+					fmt.Fprintln(os.Stderr, "WebEngine installed; restart iNiR in its graphical session")
+					os.Exit(1)
+				}
+				os.Exit(code)
 			}
 		case "service":
 			if code, handled := runService(args[1:]); handled {
@@ -216,6 +214,12 @@ func main() {
 				}
 			}
 		case "cli":
+			if len(args) >= 2 && args[1] == "runtime-addon" {
+				os.Exit(runRuntimeAddon(args[2:]))
+			}
+			if len(args) >= 2 && args[1] == "integration" {
+				os.Exit(session.IntegrationCommand(context.Background(), session.NewEnv(os.Environ()), args[2:], os.Stdin, os.Stdout, os.Stderr))
+			}
 			if len(args) >= 2 && args[1] == "runtime-payload" {
 				os.Exit(payload.Command(context.Background(), args[2:], os.Stdin, os.Stdout, os.Stderr))
 			}

@@ -188,7 +188,7 @@ func TestInstall(t *testing.T) {
 
 	// A link the bash launcher made is replaced by the script.
 	os.MkdirAll(filepath.Dir(dest), 0o755)
-	os.Symlink("/nonexistent/inir.fish", dest)
+	os.Symlink("/nonexistent/scripts/completions/inir.fish", dest)
 	if err := Install("fish", &out); err != nil {
 		t.Fatal(err)
 	}
@@ -210,5 +210,15 @@ func TestInstall(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "file of your own") {
 		t.Errorf("no word about the user file: %q", out.String())
+	}
+	os.Remove(dest)
+	personal := filepath.Join(home, "personal.fish")
+	os.WriteFile(personal, []byte("complete -c inir -a mine\n"), 0644)
+	os.Symlink(personal, dest)
+	if err := Install("fish", &out); err != nil {
+		t.Fatal(err)
+	}
+	if link, err := os.Readlink(dest); err != nil || link != personal {
+		t.Fatalf("personal completion link changed: %q %v", link, err)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"github.com/snowarch/inir-cli/internal/session"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -187,18 +186,14 @@ func (c *checker) serviceMasked() bool {
 	return state == "masked" || state == "masked-runtime"
 }
 
-var legacyStartup = regexp.MustCompile(`^[[:space:]]*spawn-at-startup[[:space:]]+"([^"]*/)?inir"[[:space:]]+"start"([[:space:]]*//.*)?[[:space:]]*$|^[[:space:]]*spawn-at-startup[[:space:]]+"qs"[[:space:]]+"-c"[[:space:]]+"(ii|inir)"([[:space:]]*//.*)?[[:space:]]*$`)
-
 func (c *checker) legacyNiriStartup() bool {
 	for _, f := range []string{filepath.Join(c.e.ConfigHome, "niri", "config.d", "50-startup.kdl"), filepath.Join(c.e.ConfigHome, "niri", "config.kdl")} {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			continue
 		}
-		for _, l := range lines(string(data)) {
-			if legacyStartup.MatchString(l) {
-				return true
-			}
+		if session.LegacyNiriStartup(data) {
+			return true
 		}
 	}
 	return false

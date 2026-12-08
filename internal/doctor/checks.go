@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/snowarch/inir-cli/internal/buildinfo"
+	"github.com/snowarch/inir-cli/internal/prebuilt"
 	"github.com/snowarch/inir-cli/internal/shell"
 )
 
@@ -426,7 +427,7 @@ func (c *checker) fonts(s *step) {
 	}
 	if len(stuck) > 0 {
 		problem := "Configured fonts unavailable: " + strings.Join(stuck, " ")
-		if c.hasRepairProviders() && c.e.RuntimeDir != "" && isFile(filepath.Join(c.e.RuntimeDir, "scripts/colors/link-bundled-fonts.sh")) {
+		if c.e.payloadRoot() != "" {
 			c.providerMend(s, problem, "Linked bundled fonts", "bundled-fonts")
 		} else {
 			s.fail(problem)
@@ -715,7 +716,9 @@ func (c *checker) launcher(s *step) {
 	if !isExec(expected) {
 		c.providerMend(s, "Launcher missing: "+expected, "Installed launcher to "+expected, "launcher")
 		refreshed = true
-	} else if !sameContent(repoLauncher, expected) {
+	} else if !sameContent(repoLauncher, expected) ||
+		(c.e.installModeForSync() == "repo-copy" && isSymlink(expected)) ||
+		(c.e.installModeForSync() == "repo-link" && (!isSymlink(expected) || readlinkF(expected) != readlinkF(repoLauncher))) {
 		c.providerMend(s, "Launcher content differs from installed payload", "Refreshed launcher from installed payload", "launcher")
 		refreshed = true
 	}
@@ -782,7 +785,10 @@ func (c *checker) desktopIntegrationStale() bool {
 		if name == "inir-settings" {
 			command = "settings"
 		}
-		want := regexp.MustCompile(`(?m)^Exec=.*$`).ReplaceAllLiteral(data, []byte("Exec="+launcher+" "+command))
+		want, err := session.DesktopEntry(data, launcher, command)
+		if err != nil {
+			return true
+		}
 		have, err := os.ReadFile(filepath.Join(c.e.DataHome, "applications", name+".desktop"))
 		if err != nil || !bytes.Equal(want, have) {
 			return true
@@ -1114,14 +1120,7 @@ func addonFilesPresent(name, dir string) bool {
 	if name != "qs-rs-webengine" {
 		return true
 	}
-	for _, file := range []string{"qml/QtWebEngine/qmldir", "qml/QtWebChannel/qmldir", "lib/libQt6WebEngineCore.so.6", "libexec/qt.conf", "resources/qtwebengine_resources.pak"} {
-		st, err := os.Stat(filepath.Join(dir, file))
-		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-			return false
-		}
-	}
-	helper := filepath.Join(dir, "libexec/QtWebEngineProcess")
-	return isFile(helper) && isExec(helper)
+	return prebuilt.FilesPresent(name, dir)
 }
 
 // shellQs is _doctor_qs: the qs the shell runs on, or the one the launcher starts when none runs.
@@ -1148,11 +1147,7 @@ func (c *checker) qtABI(s *step) {
 				}
 				if addon.name == "qs-rs-webengine" {
 					s.mend("Missing: "+addon.title, "Got "+addon.title, func() error {
-						handled, err := InstallWebEngine(c.e, c.out)
-						if !handled {
-							return fmt.Errorf("installed setup predates scoped WebEngine repair; use its matching inir webengine command or update")
-						}
-						return err
+						return InstallWebEngine(c.e, c.out)
 					})
 				} else {
 					c.providerMend(s, "Missing: "+addon.title, "Got "+addon.title, "runtime-addons")

@@ -1,12 +1,16 @@
 package doctor
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/snowarch/inir-cli/internal/prebuilt"
+	"github.com/snowarch/inir-cli/internal/session"
 )
 
 // Only older installed bases need the full Bash step. The current base
@@ -23,6 +27,10 @@ func (c *checker) hasRepairProviders() bool {
 }
 
 func (c *checker) providerMend(s *step, problem, fix, action string, args ...string) {
+	if nativeIntegration(action) {
+		s.mend(problem, fix, func() error { return c.runRepairProvider(action, args...) })
+		return
+	}
 	// A legacy whole-step repair reads the checkout, even when the installed
 	// runtime was rolled back. Do not silently replace its assets or pins.
 	if c.e.splitPayload() && payloadProvider(action) {
@@ -47,6 +55,12 @@ func payloadProvider(action string) bool {
 }
 
 func (c *checker) runRepairProvider(action string, args ...string) error {
+	if nativeIntegration(action) {
+		if len(args) != 0 {
+			return fmt.Errorf("unexpected arguments for %s", action)
+		}
+		return c.repairIntegration(action)
+	}
 	out := c.out
 	if out == nil {
 		out = io.Discard
@@ -76,26 +90,66 @@ func (c *checker) runRepairProvider(action string, args ...string) error {
 	return nil
 }
 
-// InstallWebEngine uses the installed-generation provider, not a whole update.
-// Older matching payloads keep their bootstrap adapter; a split generation
-// cannot fall back to a setup that would use newer checkout pins.
-func InstallWebEngine(e *Env, out io.Writer) (bool, error) {
-	if e.payloadRoot() == "" {
-		return true, fmt.Errorf("installed runtime payload unavailable")
+func nativeIntegration(action string) bool {
+	switch action {
+	case "launcher", "desktop-integration", "accel-hooks", "bundled-fonts", "legacy-startup":
+		return true
 	}
-	root := e.SetupDir
-	if e.splitPayload() {
-		root = e.RepoRoot
+	return false
+}
+
+func (e *Env) integrationEnv() session.Env {
+	env := session.NewEnv(os.Environ())
+	for key, value := range map[string]string{
+		"HOME": e.Home, "XDG_CONFIG_HOME": e.ConfigHome, "XDG_DATA_HOME": e.DataHome,
+		"XDG_STATE_HOME": e.StateHome, "XDG_CACHE_HOME": e.CacheHome, "XDG_BIN_HOME": e.BinHome,
+		"XDG_RUNTIME_DIR": e.RuntimeHome, "SHELL": e.Getenv("SHELL"),
+	} {
+		env[key] = value
 	}
-	data, err := os.ReadFile(filepath.Join(root, "setup"))
-	if err != nil || !isExec(filepath.Join(root, "setup")) || !strings.Contains(string(data), "runtime-addon) prebuilt_fetch_addon") {
-		if e.splitPayload() {
-			return true, fmt.Errorf("this setup cannot install WebEngine for the restored generation; restore its matching checkout or update first")
+	return env
+}
+
+func (c *checker) repairIntegration(action string) error {
+	env := c.e.integrationEnv()
+	root := c.e.payloadRoot()
+	var err error
+	switch action {
+	case "launcher":
+		mode := c.e.installModeForSync()
+		if mode == "unknown" {
+			mode = "repo-copy"
+			if isSymlink(c.e.RuntimeDir) {
+				mode = "repo-link"
+			}
 		}
-		return false, nil
+		_, err = session.InstallLauncher(env, root, mode)
+	case "desktop-integration":
+		_, err = session.SyncDesktopIntegration(env, root)
+	case "accel-hooks":
+		_, err = session.SyncAccelHooks(env)
+	case "bundled-fonts":
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_, err = session.SyncBundledFonts(ctx, env, root)
+	case "legacy-startup":
+		_, err = session.RemoveLegacyNiriStartup(env)
 	}
-	c := &checker{e: e, out: out}
-	return true, c.runRepairProvider("runtime-addon", "qs-rs-webengine")
+	return err
+}
+
+func InstallWebEngine(e *Env, out io.Writer) error {
+	if e.payloadRoot() == "" {
+		return fmt.Errorf("installed runtime payload unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
+	defer cancel()
+	_, err := prebuilt.InstallAddon(ctx, prebuilt.Options{
+		Pins: filepath.Join(e.payloadRoot(), "sdata", "prebuilt.json"), DataHome: e.DataHome,
+		From: e.Getenv("INIR_PREBUILT_FROM"), Store: e.Getenv("INIR_PREBUILT_STORE"),
+		Disabled: e.Getenv("INIR_PREBUILT") != "" && e.Getenv("INIR_PREBUILT") != "1", Out: out,
+	}, "qs-rs-webengine")
+	return err
 }
 
 // Never remove a broken runtime's current link unless a different, usable

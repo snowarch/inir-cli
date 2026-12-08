@@ -1,10 +1,18 @@
 package doctor
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/snowarch/inir-cli/internal/prebuilt"
 )
 
 func TestRepairProviderRouting(t *testing.T) {
@@ -117,8 +125,8 @@ func TestInstalledPayloadAfterRollback(t *testing.T) {
 	write(t, filepath.Join(e.RuntimeDir, "setup"), "#!/bin/sh\nexit 9\n", 0700)
 	write(t, filepath.Join(e.RepoRoot, "setup"), "#!/bin/sh\ntouch \"$TEST_PROVIDER_MARKER\"\nexit 9\n", 0700)
 	write(t, launcher, "#!/bin/sh\n# broken\n", 0755)
-	if r := mendStep(c, 6); r.Status != StatusFail || exists(filepath.Join(e.Home, "called")) {
-		t.Fatalf("unsafe legacy provider invoked: %+v", r)
+	if r := mendStep(c, 6); r.Status != StatusFixed || exists(filepath.Join(e.Home, "called")) || !sameContent(source, launcher) {
+		t.Fatalf("native installed launcher repair failed: %+v", r)
 	}
 	write(t, filepath.Join(e.RepoRoot, "setup"), `#!/bin/sh
 # REPO_ROOT="$(doctor_payload_root)"
@@ -126,8 +134,9 @@ set -eu
 [ "$1" = -y ] && [ "$2" = repair-provider ] && [ "$3" = launcher ]
 cp "$TEST_PAYLOAD_LAUNCHER" "$TEST_LAUNCHER"
 `, 0700)
-	if r := mendStep(c, 6); r.Status != StatusFixed || !sameContent(source, launcher) {
-		t.Fatalf("payload provider failed: %+v", r)
+	write(t, launcher, "#!/bin/sh\n# broken again\n", 0755)
+	if r := mendStep(c, 6); r.Status != StatusFixed || !sameContent(source, launcher) || exists(filepath.Join(e.Home, "called")) {
+		t.Fatalf("native repair delegated to a provider: %+v", r)
 	}
 	want(t, "idempotent", checkStep(c, 6), StatusPass)
 	e.RuntimeDir = ""
@@ -161,39 +170,73 @@ func TestRetireFailedRuntimeRequiresWorkingFallback(t *testing.T) {
 }
 
 func TestInstallWebEngineProvider(t *testing.T) {
-	for _, mode := range []string{"matching", "split", "split-old", "old", "provider-failure"} {
+	for _, mode := range []string{"matching", "split"} {
 		t.Run(mode, func(t *testing.T) {
 			e, _ := fixture(t)
 			e.SetupDir = e.RuntimeDir
-			if strings.HasPrefix(mode, "split") {
+			if mode == "split" {
 				write(t, filepath.Join(e.RepoRoot, "shell.qml"), "", 0600)
 				write(t, filepath.Join(e.RepoRoot, ".git"), "", 0600)
 				e.SetupDir = e.RepoRoot
 			}
-			body := `#!/bin/sh
-set -eu
-[ "$1" != -y ] || shift
-[ "$1" = repair-provider ] && [ "$2" = runtime-addon ] && [ "$3" = qs-rs-webengine ]
-printf '%s\n' "$@" > invoked
-`
-			if mode == "provider-failure" {
-				body += "exit 7\n"
-			}
-			if mode != "split-old" && mode != "old" {
-				body += "# runtime-addon) prebuilt_fetch_addon\n# REPO_ROOT=\"$(doctor_payload_root)\"\n"
-			}
-			write(t, filepath.Join(e.SetupDir, "setup"), body, 0700)
-			handled, err := InstallWebEngine(e, nil)
-			if handled != (mode != "old") || (err != nil) != (mode == "split-old" || mode == "provider-failure") {
-				t.Fatalf("handled=%v err=%v", handled, err)
-			}
-			got, readErr := os.ReadFile(filepath.Join(e.SetupDir, "invoked"))
-			if mode == "matching" || mode == "split" || mode == "provider-failure" {
-				if readErr != nil || string(got) != "repair-provider\nruntime-addon\nqs-rs-webengine\n" {
-					t.Fatalf("%s %v", got, readErr)
+			poison := "#!/bin/sh\nexit 9\n"
+			write(t, filepath.Join(e.SetupDir, "setup"), poison, 0700)
+			mirror := filepath.Join(e.Home, "mirror")
+			e.Getenv = func(key string) string {
+				if key == "INIR_PREBUILT_FROM" {
+					return mirror
 				}
-			} else if !os.IsNotExist(readErr) {
-				t.Fatal("legacy provider invoked")
+				return ""
+			}
+			var archive bytes.Buffer
+			gz := gzip.NewWriter(&archive)
+			tr := tar.NewWriter(gz)
+			for _, name := range []string{"qml/QtWebEngine/qmldir", "qml/QtWebChannel/qmldir", "lib/libQt6WebEngineCore.so.6", "libexec/qt.conf", "libexec/QtWebEngineProcess", "resources/qtwebengine_resources.pak"} {
+				mode := int64(0644)
+				if name == "libexec/QtWebEngineProcess" {
+					mode = 0755
+				}
+				if err := tr.WriteHeader(&tar.Header{Name: "bundle/" + name, Mode: mode, Size: 1, Typeflag: tar.TypeReg}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tr.Write([]byte("x")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tr.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			parent := strings.Repeat("a", 64)
+			sum := sha256.Sum256(archive.Bytes())
+			pins := prebuilt.Manifest{Parts: map[string]prebuilt.Part{
+				"qs-rs":           {Dest: "runtime", Version: "1", Sha256: parent},
+				"qs-rs-webengine": {Dest: "runtime", With: "qs-rs", File: "addon.tar.gz", Sha256: fmt.Sprintf("%x", sum)},
+			}}
+			data, _ := json.Marshal(pins)
+			write(t, filepath.Join(e.RuntimeDir, "sdata/prebuilt.json"), string(data), 0644)
+			write(t, filepath.Join(mirror, "prebuilt.json"), "{}", 0644)
+			write(t, filepath.Join(mirror, "addon.tar.gz"), archive.String(), 0644)
+			if mode == "split" {
+				write(t, filepath.Join(e.RepoRoot, "sdata/prebuilt.json"), "{}", 0644)
+			}
+			runtime := filepath.Join(e.DataHome, "inir/runtime/1")
+			write(t, filepath.Join(runtime, ".sha256"), parent+"\n", 0644)
+			write(t, filepath.Join(runtime, "bin/qs"), "#!/bin/sh\nexit 0\n", 0755)
+			if err := os.Symlink("1", filepath.Join(filepath.Dir(runtime), "current")); err != nil {
+				t.Fatal(err)
+			}
+			if err := InstallWebEngine(e, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !prebuilt.FilesPresent("qs-rs-webengine", runtime) {
+				t.Fatal("installed-generation add-on is missing")
+			}
+			os.Remove(filepath.Join(mirror, "addon.tar.gz"))
+			if err := InstallWebEngine(e, nil); err != nil {
+				t.Fatalf("offline repeat: %v", err)
 			}
 		})
 	}
