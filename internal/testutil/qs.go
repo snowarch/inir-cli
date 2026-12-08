@@ -30,12 +30,31 @@ func QSChild(t *testing.T) {
 	if err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lock); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{filepath.Base(filepath.Dir(path)), os.Getenv("INIR_TEST_QS_CONFIG")} {
+	writeString := func(s string) {
 		units := utf16.Encode([]rune(s))
 		if err := binary.Write(f, binary.BigEndian, uint32(len(units)*2)); err != nil {
 			t.Fatal(err)
 		}
 		if err := binary.Write(f, binary.BigEndian, units); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []string{filepath.Base(filepath.Dir(path)), os.Getenv("INIR_TEST_QS_CONFIG"), "inir"} {
+		writeString(s)
+	}
+	// Null application ID, local launch time, owning PID and runtime display.
+	for _, v := range []any{uint32(0xffffffff), int64(2440588), uint32(0), uint8(0), int32(os.Getpid())} {
+		if err := binary.Write(f, binary.BigEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	display := os.Getenv("WAYLAND_DISPLAY")
+	if override := os.Getenv("INIR_TEST_QS_DISPLAY"); override != "" {
+		display = override
+	}
+	writeString("wayland/" + display)
+	if os.Getenv("INIR_TEST_QS_NO_PROC_ENV") == "1" {
+		if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

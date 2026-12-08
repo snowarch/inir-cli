@@ -181,3 +181,21 @@ func TestInstancesRejectsStalePIDLink(t *testing.T) {
 		t.Fatalf("stale PID accepted: %v", got)
 	}
 }
+
+func TestDisplayInstancesUsesLockedRuntimeDisplay(t *testing.T) {
+	path := "/shell/shell.qml"
+	byPid := layout(t, path)
+	t.Setenv("WAYLAND_DISPLAY", "foreign")
+	t.Setenv("INIR_TEST_QS_DISPLAY", "wayland-1")
+	t.Setenv("INIR_TEST_QS_NO_PROC_ENV", "1")
+	pid := fakeQS(t, byPid, path, "abc")
+	if got := DisplayInstances(path, "wayland-1"); len(got) != 1 || got[0] != pid {
+		t.Fatalf("locked display not recognized: %v", got)
+	}
+	if got := DisplayInstances(path, "foreign"); len(got) != 0 {
+		t.Fatalf("environment overrode locked display: %v", got)
+	}
+	if err := StopDisplay(path, "wayland-1"); err != nil {
+		t.Fatal(err)
+	}
+}

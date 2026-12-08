@@ -21,6 +21,10 @@ import (
 // path. by-path is only a shortcut to by-shell, which can contain more than
 // one payload with the same shell ID; it is not an ownership proof.
 func Instances(path string) []int {
+	return instances(path, "")
+}
+
+func instances(path, display string) []int {
 	links, _ := filepath.Glob(filepath.Join(runtimeDir(), "quickshell", "by-pid", "*"))
 	var pids []int
 	for _, link := range links {
@@ -32,14 +36,14 @@ func Instances(path string) []int {
 		if err != nil {
 			continue
 		}
-		if ownsInstance(instance, path, pid) {
+		if ownsInstance(instance, path, pid, display) {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
 }
 
-func ownsInstance(dir, path string, pid int) bool {
+func ownsInstance(dir, path string, pid int, display string) bool {
 	f, err := os.Open(filepath.Join(dir, "instance.lock"))
 	if err != nil {
 		return false
@@ -65,13 +69,47 @@ func ownsInstance(dir, path string, pid int) bool {
 		}
 		return filepath.Clean(p)
 	}
-	return canonical(config) == canonical(path)
+	if canonical(config) != canonical(path) {
+		return false
+	}
+	if display == "" {
+		return true
+	}
+	// The runtime records the display in InstanceInfo. Unlike /proc/PID/environ,
+	// the locked record is readable across sandbox user namespaces.
+	for range 2 { // shell ID, application ID
+		if _, err := instanceString(f); err != nil {
+			return false
+		}
+	}
+	var launch [13]byte // QDateTime: Julian day, milliseconds, time spec
+	if _, err := io.ReadFull(f, launch[:]); err != nil {
+		return false
+	}
+	switch launch[12] {
+	case 0, 1: // local time, UTC
+	case 2: // offset from UTC
+		if _, err := io.CopyN(io.Discard, f, 4); err != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	var recordedPID int32
+	if err := binary.Read(f, binary.BigEndian, &recordedPID); err != nil || int(recordedPID) != pid {
+		return false
+	}
+	recordedDisplay, err := instanceString(f)
+	return err == nil && recordedDisplay == "wayland/"+display
 }
 
 func instanceString(r io.Reader) (string, error) {
 	var size uint32
 	if err := binary.Read(r, binary.BigEndian, &size); err != nil {
 		return "", err
+	}
+	if size == ^uint32(0) { // null QString
+		return "", nil
 	}
 	if size > 65536 || size%2 != 0 {
 		return "", fmt.Errorf("invalid instance string length")
@@ -84,20 +122,10 @@ func instanceString(r io.Reader) (string, error) {
 }
 
 func DisplayInstances(path, display string) []int {
-	var found []int
-	for _, pid := range Instances(path) {
-		env, err := Environ(pid)
-		if err != nil {
-			continue
-		}
-		for _, value := range env {
-			if value == "WAYLAND_DISPLAY="+display {
-				found = append(found, pid)
-				break
-			}
-		}
+	if display == "" {
+		return nil
 	}
-	return found
+	return instances(path, display)
 }
 
 // RunningOnDisplay requires the same indexed, live process and responding
