@@ -639,3 +639,16 @@ func TestUnresolvedFixableReportFailsInBothModes(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportedCompositorUnitsInstalledGeneration(t *testing.T) {
+	candidates := []string{"niri.service", "umbriel.service", "rin-session.target", "hyprland-session.target"}
+	old := "[Unit]\nPartOf=niri.service umbriel.service\nAfter=niri.service umbriel.service\n[Service]\n# After=hyprland-session.target\n"
+	got := supportedCompositorUnits(candidates, old)
+	if strings.Join(got, " ") != "niri.service umbriel.service" {
+		t.Fatalf("old service wants: %v", got)
+	}
+	current := "[Unit]\nPartOf=" + strings.Join(candidates, " ") + "\nAfter=" + strings.Join(candidates, " ") + "\n"
+	if got := supportedCompositorUnits(candidates, current); strings.Join(got, " ") != strings.Join(candidates, " ") {
+		t.Fatalf("current service wants: %v", got)
+	}
+}

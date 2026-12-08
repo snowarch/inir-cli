@@ -31,7 +31,7 @@ func (c *checker) service(s *step) {
 	strategy := c.e.Version().UpdateStrategy()
 	userDir := filepath.Join(c.e.ConfigHome, "systemd", "user")
 	servicePath := filepath.Join(userDir, "inir.service")
-	expected := compositorUnits(c.e.ConfDir, c.e.ConfigHome)
+	expected := c.e.compositorUnits(servicePath)
 	if c.serviceMasked() {
 		s.fail("User inir.service is masked")
 		s.hint("Run: inir service install && inir service enable")
@@ -68,6 +68,7 @@ func (c *checker) service(s *step) {
 			}
 		}
 		servicePath = frag
+		expected = c.e.compositorUnits(servicePath)
 	} else if !isFile(servicePath) {
 		if !isFile(asset) {
 			s.fail("User inir.service missing")
@@ -254,7 +255,7 @@ func (e *Env) SyncServiceUnit(sd *session.Systemd) (string, error) {
 		return "", fmt.Errorf("local unit shadows the package: %s; run inir doctor service", fragment)
 	}
 	if u.Mode != "package-managed" {
-		if err := sd.PruneWants(u.UserDir, fragment, compositorUnits(e.ConfDir, e.ConfigHome)); err != nil {
+		if err := sd.PruneWants(u.UserDir, fragment, e.compositorUnits(fragment)); err != nil {
 			return "", err
 		}
 	}
@@ -262,7 +263,7 @@ func (e *Env) SyncServiceUnit(sd *session.Systemd) (string, error) {
 }
 
 func (e *Env) WireService(sd *session.Systemd, servicePath string) error {
-	units := compositorUnits(e.ConfDir, e.ConfigHome)
+	units := e.compositorUnits(servicePath)
 	if len(units) == 0 {
 		return nil
 	}
@@ -270,7 +271,7 @@ func (e *Env) WireService(sd *session.Systemd, servicePath string) error {
 }
 
 func (e *Env) EnableService(sd *session.Systemd, servicePath string) error {
-	units := compositorUnits(e.ConfDir, e.ConfigHome)
+	units := e.compositorUnits(servicePath)
 	if len(units) == 0 {
 		return fmt.Errorf("no supported compositor service installed")
 	}
@@ -294,7 +295,21 @@ func (c *checker) syncService(wire bool) error {
 // each, so one installed after iNiR starts it too), Umbriel's only when the
 // person did not pick Niri alone, Hyprland's only when HyprlandWanted; nil when
 // none is. Mirrors compositor_units in scripts/lib/compositor.sh.
-func compositorUnits(confDir, configHome string) []string {
+func (e *Env) compositorUnits(servicePath string) []string {
+	asset := e.ServiceUnit().Asset
+	if e.ServiceUnit().Mode == "package-managed" {
+		asset = servicePath
+	}
+	data, err := os.ReadFile(asset)
+	if err != nil {
+		return nil
+	}
+	return compositorUnits(e.ConfDir, e.ConfigHome, string(data))
+}
+
+// Only wire compositors advertised by the installed unit, not by this CLI's
+// generation. In particular, a restored older service cannot start Hyprland.
+func compositorUnits(confDir, configHome, unitContent string) []string {
 	units := []string{"niri.service", "umbriel.service"}
 	if choice := CompositorChoice(confDir); choice == "niri" || choice == "jay" || choice == "hyprland" {
 		units = units[:1]
@@ -305,12 +320,52 @@ func compositorUnits(confDir, configHome string) []string {
 	if HyprlandWanted(confDir, configHome) {
 		units = append(units, "hyprland-session.target")
 	}
-	for _, unit := range []string{"niri.service", "umbriel.service", "rin-session.target", "hyprland-session.target"} {
+	units = supportedCompositorUnits(units, unitContent)
+	for _, unit := range units {
 		if _, code := run(5*time.Second, "systemctl", "--user", "cat", unit); code == 0 {
 			return units
 		}
 	}
 	return nil
+}
+
+// The managed service declares its compositor lifecycle through PartOf and
+// After in [Unit]. Both are required to avoid wiring an unrelated target.
+func supportedCompositorUnits(candidates []string, content string) []string {
+	partOf, after := map[string]bool{}, map[string]bool{}
+	section := ""
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = line
+		}
+		if section != "[Unit]" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		var set map[string]bool
+		switch strings.TrimSpace(key) {
+		case "PartOf":
+			set = partOf
+		case "After":
+			set = after
+		default:
+			continue
+		}
+		for _, unit := range strings.Fields(value) {
+			set[unit] = true
+		}
+	}
+	var result []string
+	for _, unit := range candidates {
+		if partOf[unit] && after[unit] {
+			result = append(result, unit)
+		}
+	}
+	return result
 }
 
 // HyprlandWanted is whether iNiR sets itself up on Hyprland: not turned off
@@ -354,7 +409,7 @@ func (c *checker) wiringChanges(servicePath string, written bool) bool {
 		return false
 	}
 	sd := session.NewSystemd(c.e.RuntimeHome)
-	changed, err := sd.WantsChanges(c.e.ServiceUnit().UserDir, servicePath, compositorUnits(c.e.ConfDir, c.e.ConfigHome), c.e.ServiceUnit().Mode == "package-managed")
+	changed, err := sd.WantsChanges(c.e.ServiceUnit().UserDir, servicePath, c.e.compositorUnits(servicePath), c.e.ServiceUnit().Mode == "package-managed")
 	return err != nil || changed
 }
 
