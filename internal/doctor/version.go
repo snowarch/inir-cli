@@ -128,6 +128,12 @@ func (c *checker) versionTracking(s *step) {
 }
 
 func publishVersionRecord(path string, old []byte, missing bool, replacement []byte, validate func() error) error {
+	return publishVersionReplacement(path, old, missing, replacement, true, validate)
+}
+
+// Repair retains the original record. Expected installation writes do not
+// accumulate repair backups, but corrupt originals must still be preserved.
+func publishVersionReplacement(path string, old []byte, missing bool, replacement []byte, keepBackup bool, validate func() error) error {
 	mode := os.FileMode(0o600)
 	var original os.FileInfo
 	check := func() error {
@@ -174,7 +180,7 @@ func publishVersionRecord(path string, old []byte, missing bool, replacement []b
 	if err := check(); err != nil {
 		return err
 	}
-	if !missing {
+	if !missing && keepBackup {
 		backup, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".bak-"+time.Now().Format("20060102-150405")+"-*")
 		if err != nil {
 			return err
