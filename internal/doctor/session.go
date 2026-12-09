@@ -427,7 +427,11 @@ func (c *checker) session(s *step) {
 		return
 	}
 	found := len(s.lines)
-	out, _ := stdout(5*time.Second, "systemctl", "--user", "list-units", "--failed", "--plain", "--no-legend", "--no-pager")
+	out, code := stdout(5*time.Second, "systemctl", "--user", "list-units", "--failed", "--plain", "--no-legend", "--no-pager")
+	if code != 0 {
+		s.fail(fmt.Sprintf("Cannot inspect failed session services (systemctl exit %d)", code))
+		return
+	}
 	for _, l := range lines(out) {
 		unit := strings.Fields(l + " ")
 		if len(unit) == 0 {
@@ -438,7 +442,12 @@ func (c *checker) session(s *step) {
 			continue
 		}
 		name := unit[0]
-		s.mend(fmt.Sprintf("%s failed (%s)", name, what), "Started "+name+" again", func() error { return restartUnit(name) })
+		detail, status := stdout(5*time.Second, "systemctl", "--user", "show", "-p", "Result,ExecMainStatus", name)
+		reason := ""
+		if status == 0 && envValue(detail, "Result") != "" {
+			reason = fmt.Sprintf("; %s, exit %s", envValue(detail, "Result"), envValue(detail, "ExecMainStatus"))
+		}
+		s.mend(fmt.Sprintf("%s failed (%s%s)", name, what, reason), "Started "+name+" again", func() error { return restartUnit(name) })
 	}
 	c.soundServer(s)
 	c.sessionEnvironment(s)
@@ -449,7 +458,9 @@ func (c *checker) session(s *step) {
 }
 
 func restartUnit(name string) error {
-	run(10*time.Second, "systemctl", "--user", "reset-failed", name)
+	if err := userctl("reset-failed", name); err != nil {
+		return err
+	}
 	if err := userctl("restart", name); err != nil {
 		return err
 	}
@@ -464,8 +475,12 @@ func restartUnit(name string) error {
 func (c *checker) soundServer(s *step) {
 	var off []string
 	for _, u := range []string{"pipewire.socket", "pipewire-pulse.socket", "wireplumber.service"} {
-		state, _ := stdout(5*time.Second, "systemctl", "--user", "show", "-p", "LoadState,ActiveState", "--value", u)
-		if f := strings.Fields(state); len(f) == 2 && f[0] == "loaded" && f[1] == "inactive" {
+		state, code := stdout(5*time.Second, "systemctl", "--user", "show", "-p", "LoadState,ActiveState", u)
+		if code != 0 {
+			s.fail("Cannot inspect sound service " + u)
+			return
+		}
+		if envValue(state, "LoadState") == "loaded" && envValue(state, "ActiveState") == "inactive" {
 			off = append(off, u)
 		}
 	}
@@ -473,7 +488,15 @@ func (c *checker) soundServer(s *step) {
 		return
 	}
 	s.mend("Sound is not running: "+strings.Join(off, ", "), "Started sound, now and at login", func() error {
-		return userctl(append([]string{"enable", "--now"}, off...)...)
+		if err := userctl(append([]string{"enable", "--now"}, off...)...); err != nil {
+			return err
+		}
+		for _, unit := range off {
+			if _, code := run(5*time.Second, "systemctl", "--user", "is-active", "--quiet", unit); code != 0 {
+				return fmt.Errorf("%s did not become active", unit)
+			}
+		}
+		return nil
 	})
 }
 
@@ -483,11 +506,22 @@ func (c *checker) sessionEnvironment(s *step) {
 	if c.e.Getenv("WAYLAND_DISPLAY") == "" {
 		return
 	}
-	env, _ := stdout(5*time.Second, "systemctl", "--user", "show-environment")
+	env, code := stdout(5*time.Second, "systemctl", "--user", "show-environment")
+	if code != 0 {
+		s.fail("Cannot inspect the session environment published to services")
+		return
+	}
+	if display := envValue(env, "WAYLAND_DISPLAY"); display != "" && display != c.e.Getenv("WAYLAND_DISPLAY") {
+		// A nested compositor is not permission to replace the login session.
+		s.warn("Services belong to a different Wayland display; preserving their session environment")
+		return
+	}
 	var lost []string
+	wanted := map[string]string{}
 	for _, k := range []string{"WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"} {
-		if c.e.Getenv(k) != "" && envValue(env, k) == "" {
+		if c.e.Getenv(k) != "" && envValue(env, k) != c.e.Getenv(k) {
 			lost = append(lost, k)
+			wanted[k] = c.e.Getenv(k)
 		}
 	}
 	if len(lost) == 0 {
@@ -495,13 +529,36 @@ func (c *checker) sessionEnvironment(s *step) {
 	}
 	s.mend("Services do not know this session ("+strings.Join(lost, ", ")+"): file pickers and screen sharing hang",
 		"Told the services about this session", func() error {
-			if err := userctl(append([]string{"import-environment"}, lost...)...); err != nil {
+			now, code := stdout(5*time.Second, "systemctl", "--user", "show-environment")
+			if code != 0 {
+				return fmt.Errorf("cannot recheck the session environment")
+			}
+			for _, key := range []string{"WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"} {
+				if envValue(now, key) != envValue(env, key) {
+					return fmt.Errorf("session environment changed after diagnosis; run doctor again")
+				}
+			}
+			var values []string
+			for _, key := range lost {
+				values = append(values, key+"="+wanted[key])
+			}
+			if err := userctl(append([]string{"set-environment"}, values...)...); err != nil {
 				return err
 			}
 			if lookPath("dbus-update-activation-environment") != "" {
-				run(5*time.Second, "dbus-update-activation-environment", append([]string{"--systemd"}, lost...)...)
+				if out, code := run(5*time.Second, "dbus-update-activation-environment", append([]string{"--systemd"}, values...)...); code != 0 {
+					return fmt.Errorf("D-Bus environment update failed (%d): %s", code, strings.TrimSpace(out))
+				}
 			}
-			run(20*time.Second, "systemctl", "--user", "try-restart", "xdg-desktop-portal.service")
+			now, code = stdout(5*time.Second, "systemctl", "--user", "show-environment")
+			for _, key := range lost {
+				if code != 0 || envValue(now, key) != wanted[key] {
+					return fmt.Errorf("services did not retain %s", key)
+				}
+			}
+			if _, code := run(5*time.Second, "systemctl", "--user", "is-active", "--quiet", "xdg-desktop-portal.service"); code == 0 {
+				return restartUnit("xdg-desktop-portal.service")
+			}
 			return nil
 		})
 }
@@ -513,7 +570,13 @@ func (c *checker) bluetooth(s *step) {
 	state, _ := stdout(5*time.Second, "systemctl", "show", "-p", "LoadState,ActiveState", "--value", "bluetooth.service")
 	if f := strings.Fields(state); len(f) == 2 && f[0] == "loaded" && f[1] != "active" {
 		s.mend("Bluetooth is installed and not running", "Started Bluetooth, now and at boot", func() error {
-			return c.sudo("systemctl", "enable", "--now", "bluetooth.service")
+			if err := c.sudo("systemctl", "enable", "--now", "bluetooth.service"); err != nil {
+				return err
+			}
+			if _, code := run(5*time.Second, "systemctl", "is-active", "--quiet", "bluetooth.service"); code != 0 {
+				return fmt.Errorf("Bluetooth did not become active")
+			}
+			return nil
 		})
 	}
 }

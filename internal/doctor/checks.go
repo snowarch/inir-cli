@@ -1136,6 +1136,11 @@ func (c *checker) ownRuntime() string {
 }
 
 func (c *checker) qtABI(s *step) {
+	if err := prebuilt.VerifyActive(c.e.DataHome); err != nil {
+		s.fail("Runtime integrity: " + err.Error())
+		s.hint("Restore a verified snapshot before repairing the inactive generation with inir update")
+		return
+	}
 	if own := c.ownRuntime(); own != "" {
 		ver, _ := os.Readlink(own)
 		if _, code := runEnv(20*time.Second, []string{"QT_QPA_PLATFORM=offscreen"}, filepath.Join(own, "bin", "qs"), "--version"); code == 0 {
