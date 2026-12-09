@@ -132,7 +132,11 @@ func sameInode(a, b entryState) bool {
 }
 
 func cloneFile(ctx context.Context, root *os.Root, source, target string, before os.FileInfo) error {
-	in, err := root.OpenFile(source, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	return cloneFileTo(ctx, root, root, source, target, before)
+}
+
+func cloneFileTo(ctx context.Context, src, dst *os.Root, source, target string, before os.FileInfo) error {
+	in, err := src.OpenFile(source, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -141,7 +145,7 @@ func cloneFile(ctx context.Context, root *os.Root, source, target string, before
 	if err != nil || !identity(before, opened) {
 		return fmt.Errorf("runtime changed while backing up %s", source)
 	}
-	out, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	out, err := dst.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -160,7 +164,7 @@ func cloneFile(ctx context.Context, root *os.Root, source, target string, before
 	if err != nil || !identity(before, after) {
 		return fmt.Errorf("runtime changed while backing up %s", source)
 	}
-	return root.Chtimes(target, before.ModTime(), before.ModTime())
+	return dst.Chtimes(target, before.ModTime(), before.ModTime())
 }
 
 func preparePublication(ctx context.Context, root *os.Root, temp, name string) (publication, error) {

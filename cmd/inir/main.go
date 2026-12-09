@@ -222,6 +222,9 @@ func main() {
 				}
 			}
 		case "cli":
+			if len(args) >= 2 && args[1] == "cli-stage" {
+				os.Exit(prebuilt.CLIStageCommand(context.Background(), args[2:], os.Stdout, os.Stderr))
+			}
 			if len(args) >= 2 && args[1] == "version-record" {
 				os.Exit(doctor.InstallVersionCommand(args[2:], os.Stdout, os.Stderr))
 			}
