@@ -37,20 +37,47 @@ func (c *checker) versionTracking(s *step) {
 		s.fail("Version tracking cannot be read: " + err.Error())
 		return
 	}
-	if versionRecord(old) != nil {
+	installed := isFile(marker)
+	linked := installed && c.e.RuntimeDir != "" && isCheckout(c.e.RepoRoot) && realpath(c.e.RuntimeDir) == realpath(c.e.RepoRoot)
+	if c.e.Version().InstallMode() == "package-managed" {
+		if versionRecord(old) != nil {
+			s.pass("Version tracking OK (package-managed)")
+		} else {
+			s.pass("Version tracking is owned by the runtime package")
+		}
+		return
+	}
+	if versionRecord(old) != nil && !linked {
 		s.pass("Version tracking OK")
 		return
 	}
-
 	var source, fix string
 	var replacement []byte
-	installed := isFile(marker)
+	reconstructed := false
 	problem := "Version tracking incomplete"
 	if missing {
 		problem = "Version tracking missing"
 	}
-	// The actual installed payload takes precedence over the legacy config.
-	if installed && c.e.RuntimeDir != "" {
+	// A linked checkout's VERSION and Git identity outrank any historical,
+	// ignored version.json lying in that working tree. A copied payload keeps
+	// its own installed-generation metadata even after the source advances.
+	if linked {
+		data, err := c.linkedVersion(old)
+		if err != nil {
+			s.fail(problem + ": " + err.Error())
+			return
+		}
+		if sameVersionIdentity(old, data) && firstString(versionRecord(old), "installMode", "install_mode") == "repo-link" {
+			s.pass("Version tracking OK")
+			return
+		}
+		if versionRecord(old) != nil {
+			problem = "Version tracking is stale for the linked checkout"
+		}
+		replacement, reconstructed = data, true
+		fix = "Reconstructed version tracking from the linked checkout"
+	}
+	if replacement == nil && installed && c.e.RuntimeDir != "" {
 		runtimeFile := filepath.Join(c.e.RuntimeDir, "version.json")
 		if data, err := os.ReadFile(runtimeFile); err == nil && versionRecord(data) != nil {
 			source, replacement = runtimeFile, data
@@ -69,19 +96,6 @@ func (c *checker) versionTracking(s *step) {
 	if replacement == nil && !installed {
 		s.pass("Version tracking OK (not marked installed)")
 		return
-	}
-	// A repo-copy may still run a previous commit: do not stamp it with
-	// the current checkout. A repo-link actually runs that checkout.
-	reconstructed := false
-	if replacement == nil && c.e.RuntimeDir != "" && isCheckout(c.e.RepoRoot) && realpath(c.e.RuntimeDir) == realpath(c.e.RepoRoot) {
-		data, err := c.linkedVersion(old)
-		if err != nil {
-			s.fail(problem + ": " + err.Error())
-			return
-		}
-		replacement = data
-		reconstructed = true
-		fix = "Reconstructed version tracking from the linked checkout"
 	}
 	if replacement == nil {
 		s.fail(problem + ": no verified installed version record")
@@ -168,4 +182,13 @@ func (c *checker) linkedVersion(old []byte) ([]byte, error) {
 	}
 	encoded, err := json.MarshalIndent(record, "", "  ")
 	return append(encoded, '\n'), err
+}
+
+func sameVersionIdentity(a, b []byte) bool {
+	ar, br := versionRecord(a), versionRecord(b)
+	if ar == nil || br == nil || ar["version"] != br["version"] {
+		return false
+	}
+	ac, bc := ar["commit"].(string), br["commit"].(string)
+	return ac == bc || (len(ac) >= 7 && len(bc) >= 7 && (strings.HasPrefix(ac, bc) || strings.HasPrefix(bc, ac)))
 }

@@ -203,6 +203,11 @@ func TestVersionTrackingLinkedCheckout(t *testing.T) {
 	write(t, filepath.Join(e.RuntimeDir, "shell.qml"), "", 0o644)
 	want(t, "unidentified copy", checkStep(c, 9), StatusFail)
 	e.RuntimeDir = repo
+	// The ignored runtime record and a complete user record can both be stale.
+	write(t, filepath.Join(repo, "version.json"), `{"version":"1.0.0","commit":"obsolete"}`, 0644)
+	file := filepath.Join(e.ConfDir, "version.json")
+	write(t, file, `{"version":"1.0.0","commit":"obsolete","installedAt":"keep-date","custom":false}`, 0644)
+	want(t, "stale linked identity", checkStep(c, 9), StatusFixable)
 	if r := mendStep(c, 9); r.Status != StatusFixed {
 		t.Fatalf("linked checkout not repaired: %+v", r)
 	}
@@ -210,6 +215,17 @@ func TestVersionTrackingLinkedCheckout(t *testing.T) {
 	head, err := exec.Command("git", "-C", repo, "rev-parse", "--short", "HEAD").Output()
 	if err != nil || v.Field("commit") != strings.TrimSpace(string(head)) || v.Field("version") != "2.34.0" || v.InstallMode() != "repo-link" || v.UpdateStrategy() != "repo-setup" {
 		t.Fatalf("wrong linked identity: %+v", v)
+	}
+	var restored map[string]any
+	if !readJSON(file, &restored) || restored["installedAt"] != "keep-date" || restored["custom"] != false {
+		t.Fatal("user metadata was lost")
+	}
+	want(t, "linked repair repeats", checkStep(c, 9), StatusPass)
+	write(t, file, `{"version":"1.0.0","commit":"obsolete"}`, 0644)
+	pending := checkStep(c, 9)
+	write(t, filepath.Join(repo, "VERSION"), "3.0.0\n", 0644)
+	if err := pending.lines[0].mend(); err == nil {
+		t.Fatal("accepted a changed linked version")
 	}
 }
 
