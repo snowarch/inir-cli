@@ -222,6 +222,9 @@ func main() {
 				}
 			}
 		case "cli":
+			if len(args) >= 2 && args[1] == "launch-environment" {
+				os.Exit(session.LaunchEnvironmentCommand(session.NewEnv(os.Environ()), args[2:], os.Stdout, os.Stderr))
+			}
 			if len(args) >= 2 && args[1] == "update-context" {
 				if len(args) == 3 && args[2] == "--probe" {
 					fmt.Println("update-context-v1")
