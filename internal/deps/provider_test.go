@@ -36,10 +36,13 @@ func TestRepositoryClassification(t *testing.T) {
 					return "present:\n  Candidate: (none)\nnew:\n  Candidate: 1.0\nabsent:\n  Candidate: (none)\n", 0
 				case "xbps-query":
 					pkg := args[len(args)-1]
-					if pkg == "present" || (args[0] == "-R" && pkg == "new") {
+					if args[0] == "-p" && pkg == "present" {
+						return "installed\n", 0
+					}
+					if args[0] == "-R" && pkg == "new" {
 						return pkg + "-1.0_1", 0
 					}
-					return "", 1
+					return "", 2
 				case "moss":
 					if args[2] == "--installed" {
 						return "\x1b[1mpresent\x1b[0m 1.0 - installed\n", 0
@@ -60,7 +63,11 @@ func TestRepositoryClassification(t *testing.T) {
 
 func TestRepositoryErrorsAreNotAvailability(t *testing.T) {
 	for _, distro := range Distros {
-		for _, code := range []int{2, 124, 127} {
+		codes := []int{2, 124, 127}
+		if distro == "void" {
+			codes = []int{1, 5, 13, 124, 127}
+		}
+		for _, code := range codes {
 			if _, err := ClassifyRepository(System{Query: func(string, ...string) (string, int) { return "", code }}, distro, []string{"jq"}); err == nil {
 				t.Fatalf("%s exit %d accepted", distro, code)
 			}
@@ -80,6 +87,27 @@ func TestRepositoryErrorsAreNotAvailability(t *testing.T) {
 	for _, pkg := range []string{"--root=/tmp", "pkg;touch", "x\ny", ""} {
 		if _, err := ClassifyRepository(System{}, "arch", []string{pkg}); err == nil {
 			t.Fatalf("accepted %q", pkg)
+		}
+	}
+}
+
+func TestVoidRequiresConfiguredPackage(t *testing.T) {
+	for _, state := range []string{"unpacked", "half-removed"} {
+		sys := System{Query: func(name string, args ...string) (string, int) {
+			if name != "xbps-query" {
+				t.Fatalf("unexpected command %s", name)
+			}
+			if args[0] == "-R" {
+				return "jq-1.8_1\n", 0
+			}
+			if args[1] != "state" {
+				t.Fatalf("installation query must check state: %v", args)
+			}
+			return state + "\n", 0
+		}}
+		got, err := ClassifyRepository(sys, "void", []string{"jq"})
+		if err != nil || !reflect.DeepEqual(got, []RepositoryEntry{{"available", "jq"}}) {
+			t.Fatalf("%s: %v, %v", state, got, err)
 		}
 	}
 }

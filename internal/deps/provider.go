@@ -115,18 +115,21 @@ func ClassifyRepository(sys System, distro string, pkgs []string) ([]RepositoryE
 		}
 	case "void":
 		for _, pkg := range pkgs {
-			_, code := sys.Query("xbps-query", "-p", "pkgver", pkg)
-			if code == 0 {
+			// XBPS returns ENOENT for an absent package, not a generic exit 1.
+			// A pkgver also exists for unpacked or half-removed packages, so
+			// only the installed state satisfies an install postcondition.
+			state, code := sys.Query("xbps-query", "-p", "state", pkg)
+			if code == 0 && strings.TrimSpace(state) == "installed" {
 				installed[pkg] = true
 				continue
 			}
-			if code != 1 {
+			if code != 0 && code != int(syscall.ENOENT) {
 				return nil, fmt.Errorf("xbps installed query failed for %s (exit %d)", pkg, code)
 			}
 			_, code = sys.Query("xbps-query", "-R", "-p", "pkgver", pkg)
 			if code == 0 {
 				available[pkg] = true
-			} else if code != 1 {
+			} else if code != int(syscall.ENOENT) {
 				return nil, fmt.Errorf("xbps repository query failed for %s (exit %d)", pkg, code)
 			}
 		}
