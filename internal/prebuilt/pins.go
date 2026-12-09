@@ -21,7 +21,7 @@ import (
 	"github.com/snowarch/inir-cli/internal/netdown"
 )
 
-var ErrDownload = errors.New("could not download or verify the runtime add-on")
+var ErrDownload = errors.New("could not download or verify the pinned artifact")
 
 type Part struct {
 	Repo, Dest, Version, File, Sha256, With, Arch, When, Title string
@@ -30,12 +30,20 @@ type Part struct {
 type Manifest struct {
 	Manifest, Fallback string
 	Parts              map[string]Part
+	CLI                struct {
+		Version string
+		Sha256  map[string]string
+	}
 }
 
 type Options struct {
 	Pins, DataHome, From, Store string
-	Disabled                    bool
-	Out                         io.Writer
+	Config, Want                string
+	// Preparing allows a base update to add files to its verified staged parent.
+	// Interactive add-on repair always requires the active parent.
+	Preparing bool
+	Disabled  bool
+	Out       io.Writer
 }
 
 var component = regexp.MustCompile("^[A-Za-z0-9._+-]+$")

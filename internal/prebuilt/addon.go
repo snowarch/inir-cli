@@ -13,7 +13,11 @@ import (
 )
 
 func lock(ctx context.Context, root *os.Root) (*os.File, error) {
-	f, err := root.OpenFile(".qs-rs-webengine.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	return namedLock(ctx, root, ".qs-rs-webengine.lock")
+}
+
+func namedLock(ctx context.Context, root *os.Root, name string) (*os.File, error) {
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -37,9 +41,9 @@ func lock(ctx context.Context, root *os.Root) (*os.File, error) {
 	}
 }
 
-func parentMatches(runtime *os.Root, parent Part, before directoryID) error {
+func parentMatches(runtime *os.Root, parent Part, before directoryID, preparing bool) error {
 	active, err := runtime.Readlink("current")
-	if err != nil || active != parent.Version {
+	if !preparing && (err != nil || active != parent.Version) {
 		return fmt.Errorf("the add-on requires the active pinned runtime %s; restore its matching runtime or update first", parent.Version)
 	}
 	info, err := runtime.Lstat(parent.Version)
@@ -72,7 +76,7 @@ func InstallAddon(ctx context.Context, o Options, name string) (changed bool, re
 	home := filepath.Join(o.DataHome, "inir", "runtime")
 	version := filepath.Join(home, parent.Version)
 	active, err := os.Readlink(filepath.Join(home, "current"))
-	if err != nil || active != parent.Version {
+	if !o.Preparing && (err != nil || active != parent.Version) {
 		return false, fmt.Errorf("the add-on requires the active pinned runtime %s; restore its matching runtime or update first", parent.Version)
 	}
 	root, err := os.OpenRoot(version)
@@ -132,7 +136,7 @@ func InstallAddon(ctx context.Context, o Options, name string) (changed bool, re
 		if err != nil || !os.SameFile(now, location) {
 			return fmt.Errorf("runtime location changed during add-on installation")
 		}
-		return parentMatches(runtime, parent, before)
+		return parentMatches(runtime, parent, before, o.Preparing)
 	}
 	if err := guard(); err != nil {
 		return false, err
