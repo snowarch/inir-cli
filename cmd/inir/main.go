@@ -23,6 +23,7 @@ import (
 	"github.com/snowarch/inir-cli/internal/cli"
 	"github.com/snowarch/inir-cli/internal/deps"
 	"github.com/snowarch/inir-cli/internal/doctor"
+	"github.com/snowarch/inir-cli/internal/hub"
 	"github.com/snowarch/inir-cli/internal/installer"
 	"github.com/snowarch/inir-cli/internal/ipc"
 	"github.com/snowarch/inir-cli/internal/payload"
@@ -222,6 +223,9 @@ func main() {
 				}
 			}
 		case "cli":
+			if len(args) >= 2 && args[1] == "widgets" {
+				os.Exit(hub.WidgetCommand(hub.Default(), args[2:], os.Stdout, os.Stderr))
+			}
 			if len(args) >= 2 && args[1] == "runtime-maintenance" {
 				os.Exit(payload.MaintenanceCommand(context.Background(), args[2:], os.Stdout, os.Stderr))
 			}
