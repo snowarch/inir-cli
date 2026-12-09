@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,45 @@ func cliPublicationLease(ctx context.Context, root *os.Root) (*os.File, error) {
 }
 
 func StageCLI(ctx context.Context, pins, dest, previous, releases string, warnings io.Writer) (string, error) {
-	if !filepath.IsAbs(dest) || filepath.Clean(dest) != dest || !filepath.IsAbs(pins) {
+	if !filepath.IsAbs(pins) {
+		return "", fmt.Errorf("invalid CLI pin path")
+	}
+	return stageCLI(ctx, dest, previous, func(stage string) error {
+		return InstallCLI(ctx, pins, stage, releases)
+	}, warnings)
+}
+
+// StageSnapshotCLI prepares the exact old executable before any rollback
+// mutation. It uses the normal receipt and publication lock, but never falls
+// back to the current CLI when the saved executable is missing or invalid.
+func StageSnapshotCLI(ctx context.Context, source, target string) (string, string, error) {
+	if !filepath.IsAbs(target) || filepath.Clean(target) != target || filepath.Base(target) != "inir" {
+		return "", "", fmt.Errorf("invalid snapshot CLI target")
+	}
+	digest, err := cliStageHash(source)
+	if err != nil {
+		return "", "", err
+	}
+	previous := target
+	if info, err := os.Lstat(target); os.IsNotExist(err) {
+		previous = ""
+	} else if err != nil || !info.Mode().IsRegular() {
+		return "", "", fmt.Errorf("preserving nonregular installed CLI: %s", target)
+	}
+	raw := (&url.URL{Scheme: "file", Path: source}).String()
+	stage, err := stageCLI(ctx, filepath.Dir(target), previous, func(stage string) error {
+		_, err := InstallFile(ctx, FileOptions{URL: raw, SHA256: digest, Target: filepath.Join(stage, "inir"), Mode: 0755,
+			Verify: func(candidate string) error {
+				_, err := cliVersion(ctx, candidate)
+				return err
+			}})
+		return err
+	}, nil)
+	return stage, previous, err
+}
+
+func stageCLI(ctx context.Context, dest, previous string, prepare func(string) error, warnings io.Writer) (string, error) {
+	if !filepath.IsAbs(dest) || filepath.Clean(dest) != dest {
 		return "", fmt.Errorf("invalid CLI staging paths")
 	}
 	if err := os.MkdirAll(dest, 0755); err != nil {
@@ -137,9 +176,9 @@ func StageCLI(ctx context.Context, pins, dest, previous, releases string, warnin
 	// Network and archive work is private to the stage; do not block other
 	// writers. Activation revalidates the captured installed generation.
 	lease.Close()
-	if err := InstallCLI(ctx, pins, stage, releases); err != nil {
+	if err := prepare(stage); err != nil {
 		candidate, inspectErr := inspect(staged, "inir")
-		if receipt.PreviousHash == "" || inspectErr != nil || candidate.Hash != receipt.PreviousHash {
+		if warnings == nil || receipt.PreviousHash == "" || inspectErr != nil || candidate.Hash != receipt.PreviousHash {
 			return "", err
 		}
 		fmt.Fprintf(warnings, "CLI download failed; retaining the previous usable executable: %v\n", err)

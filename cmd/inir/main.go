@@ -231,6 +231,9 @@ func main() {
 			if len(args) >= 2 && args[1] == "snapshot" {
 				os.Exit(installer.SnapshotCommand(context.Background(), args[2:], os.Stdout, os.Stderr))
 			}
+			if len(args) >= 2 && args[1] == "snapshot-restore" {
+				os.Exit(installer.SnapshotRestoreCommand(context.Background(), args[2:], os.Stdout, os.Stderr))
+			}
 			if len(args) >= 2 && args[1] == "launch-environment" {
 				os.Exit(session.LaunchEnvironmentCommand(session.NewEnv(os.Environ()), args[2:], os.Stdout, os.Stderr))
 			}

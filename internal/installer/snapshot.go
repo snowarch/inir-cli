@@ -22,14 +22,31 @@ import (
 )
 
 type snapshotMetadata struct {
-	Schema      int    `json:"schema"`
-	ID          string `json:"id"`
-	Created     string `json:"created_at"`
-	Before      string `json:"commit_before"`
-	After       string `json:"commit_after"`
-	Version     string `json:"version_before"`
-	Reason      string `json:"reason"`
-	Description string `json:"description"`
+	Schema        int    `json:"schema"`
+	ID            string `json:"id"`
+	Created       string `json:"created_at"`
+	Before        string `json:"commit_before"`
+	After         string `json:"commit_after"`
+	Version       string `json:"version_before"`
+	Reason        string `json:"reason"`
+	Description   string `json:"description"`
+	NativeRestore bool   `json:"native_restore,omitempty"`
+}
+
+func validateSnapshotVersion(meta snapshotMetadata, data []byte) error {
+	var record map[string]any
+	if json.Unmarshal(data, &record) != nil || record == nil {
+		return errors.New("invalid saved installation version")
+	}
+	if meta.NativeRestore {
+		version, _ := record["version"].(string)
+		commit, _ := record["commit"].(string)
+		if version != meta.Version || (meta.Before != "unknown" &&
+			(commit == "" || (!strings.HasPrefix(commit, meta.Before) && !strings.HasPrefix(meta.Before, commit)))) {
+			return errors.New("saved version identity does not match the snapshot")
+		}
+	}
+	return nil
 }
 
 type snapshotOptions struct {
@@ -294,6 +311,17 @@ func createSnapshot(ctx context.Context, o snapshotOptions, stderr io.Writer) (s
 		{filepath.Join(o.StateHome, "quickshell", "user", "desktop-items.json"), "desktop-items.json"},
 	} {
 		if err := copySnapshotFile(entry[0], filepath.Join(stage, entry[1]), true, 0); err != nil {
+			return "", err
+		}
+	}
+	// A complete native snapshot must stay on its native restore path even
+	// if a required member is subsequently lost. Legacy version-only backups
+	// continue to use the older reader.
+	if data, info, err := readRestoreFile(filepath.Join(stage, "installed-version.json"), true); err != nil {
+		return "", err
+	} else if info != nil {
+		meta.NativeRestore = true
+		if err := validateSnapshotVersion(meta, data); err != nil {
 			return "", err
 		}
 	}

@@ -166,6 +166,69 @@ func integrationPath(e Env, key, fallback string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
+// PrepareCopyIntegrationRollback recognizes only generated launcher and unit
+// copies. Their guarded publication is deferred until the runtime is restored.
+// Personal files, links, masks and drop-ins are not rollback targets.
+func PrepareCopyIntegrationRollback(runtime, backup, bin, configHome, runtimeDir string) (func() error, error) {
+	var writes []func() error
+	launcher := filepath.Join(bin, "inir")
+	entry, err := integrationSnapshot(launcher)
+	if err != nil {
+		return nil, err
+	}
+	if entry.info != nil && entry.info.Mode().IsRegular() {
+		old, err := integrationAsset(runtime, "scripts/inir")
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(entry.data, old.data) {
+			saved, err := integrationAsset(backup, "scripts/inir")
+			if err != nil {
+				return nil, err
+			}
+			writes = append(writes, func() error {
+				if entry.unchanged() != nil {
+					return nil // a concurrent personal edit wins
+				}
+				_, err := entry.publish(saved.data, "", 0755)
+				return err
+			})
+		}
+	}
+	unit, err := integrationSnapshot(filepath.Join(configHome, "systemd", "user", "inir.service"))
+	if err != nil {
+		return nil, err
+	}
+	if unit.info != nil && unit.info.Mode().IsRegular() {
+		old, e1 := RenderCopyUnit(filepath.Join(runtime, "assets", "systemd", "inir.service"), launcher)
+		saved, e2 := RenderCopyUnit(filepath.Join(backup, "assets", "systemd", "inir.service"), launcher)
+		if e1 == nil && e2 == nil && bytes.Equal(unit.data, old) {
+			writes = append(writes, func() error {
+				if unit.unchanged() != nil {
+					return nil
+				}
+				changed, err := unit.publish(saved, "", unit.info.Mode().Perm())
+				if err != nil || !changed {
+					return err
+				}
+				manager := NewSystemd(runtimeDir)
+				if manager.Usable() {
+					return manager.Reload()
+				}
+				return nil
+			})
+		}
+	}
+	return func() error {
+		for _, write := range writes {
+			if err := write(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
+}
+
 func SyncLauncher(e Env, payload, mode string) (bool, error) {
 	if mode == "package-managed" {
 		return false, nil

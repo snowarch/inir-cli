@@ -63,6 +63,13 @@ func (u ServiceUnit) content() (unit, override []byte, err error) {
 	return unit, nil, nil
 }
 
+// RenderCopyUnit is also used by snapshot rollback to recognize the exact
+// managed unit without touching personal units or drop-ins.
+func RenderCopyUnit(asset, launcher string) ([]byte, error) {
+	unit, _, err := (ServiceUnit{Asset: asset, Launcher: launcher, Mode: "repo-copy"}).content()
+	return unit, err
+}
+
 func managedUnitOverride(data []byte) bool {
 	return bytes.HasPrefix(data, []byte("# Managed locally:"))
 }

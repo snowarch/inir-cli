@@ -208,6 +208,16 @@ func readCheckpoint(src string) (checkpoint, map[string]Record, []byte, error) {
 	return m, records, registry, nil
 }
 
+// ValidateCheckpoint is the read-only rollback preflight. RestoreCheckpoint
+// repeats these checks under the transaction lock before changing the registry.
+func (e *Env) ValidateCheckpoint(src string) error {
+	if err := e.checkExpectedRegistry(); err != nil {
+		return err
+	}
+	_, _, _, err := readCheckpoint(src)
+	return err
+}
+
 // RestoreCheckpoint restores all managed kinds, including newly installed items
 // absent from the checkpoint. It does not touch user settings or untracked items.
 func (e *Env) RestoreCheckpoint(src string) error {
