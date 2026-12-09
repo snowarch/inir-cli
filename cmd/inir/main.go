@@ -171,9 +171,9 @@ func main() {
 				os.Exit(1)
 			}
 			os.Exit(0)
-		case "__record":
+		case "__record", "__record-gsr":
 			os.Exit(runRecord(args[1:]))
-		case "__recorder-pids":
+		case "__recorder-pids", "__recorder-gsr-pids":
 			pids := recorderPIDs(session.NewEnv(os.Environ()))
 			for _, pid := range pids {
 				fmt.Println(pid)

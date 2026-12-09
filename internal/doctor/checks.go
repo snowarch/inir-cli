@@ -143,7 +143,7 @@ var Dependencies = []dep{
 	{"hyprpicker", "hyprpicker"}, {"playerctl", "playerctl"}, {"notify-send", "libnotify"},
 	{"flock", "util-linux"}, {"wlsunset", "wlsunset"}, {"easyeffects", "EasyEffects"},
 	{"cava", "cava"}, {"qalc", "qalculate"}, {"yt-dlp", "yt-dlp"}, {"socat", "socat"},
-	{"brightnessctl", "brightnessctl"}, {"slurp", "slurp"}, {"wf-recorder", "wf-recorder"},
+	{"brightnessctl", "brightnessctl"}, {"slurp", "slurp"}, {"gpu-screen-recorder", "gpu-screen-recorder"},
 	{"ffmpeg", "ffmpeg"}, {"swappy", "swappy"}, {"tesseract", "tesseract"},
 	{"blueman-manager", "Blueman"}, {"gowall", "gowall"}, {"kwriteconfig6", "KConfig"},
 	{"ddcutil", "ddcutil"}, {"missioncenter", "mission-center"},
