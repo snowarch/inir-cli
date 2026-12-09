@@ -306,6 +306,9 @@ func TestRuntimeLinkRecoveryAndForeignEdits(t *testing.T) {
 			if err := setLink(home, tx.Changes[0]); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := Links(o); err == nil {
+				t.Fatal("snapshot captured an interrupted runtime transaction")
+			}
 			if foreign {
 				if err := setLink(home, linkChange{"runtime", "1", "foreign"}); err != nil {
 					t.Fatal(err)

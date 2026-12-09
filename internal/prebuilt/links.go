@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 const linksJournal = ".prebuilt.pending.json"
@@ -276,6 +277,25 @@ func Links(o Options) ([]string, error) {
 	pins, _, err := ReadManifest(o.Pins)
 	if err != nil {
 		return nil, err
+	}
+	// A snapshot must not capture half of a concurrent multi-component
+	// activation. Use the same lease as writers, without creating a data home.
+	home, err := os.OpenRoot(filepath.Join(o.DataHome, "inir"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if home != nil {
+		defer home.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lease, err := namedLock(ctx, home, ".prebuilt.lock")
+		if err != nil {
+			return nil, err
+		}
+		defer lease.Close()
+		if _, err := home.Lstat(linksJournal); !os.IsNotExist(err) {
+			return nil, fmt.Errorf("recover the runtime transaction before saving snapshot links")
+		}
 	}
 	destinations := map[string]bool{}
 	for _, part := range pins.Parts {
