@@ -12,12 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/snowarch/inir-cli/internal/deps"
 	"github.com/snowarch/inir-cli/internal/session"
 )
 
@@ -309,39 +309,13 @@ func (e *Env) splitPayload() bool {
 	return isCheckout(e.RepoRoot) && (root == "" || realpath(root) != realpath(e.RepoRoot))
 }
 
-// DetectOS is detect_distro's OS_GROUP_ID (sdata/lib/dist-determine.sh), in
-// the same order: aerynos, arch, fedora, debian/ubuntu, opensuse, void, gentoo, nixos, alpine.
+// DetectOS shares setup's native distribution identity.
 func DetectOS() string {
-	// AerynOS keeps /etc stateless: its os-release may live only in /usr/lib
-	osRelease, _ := os.ReadFile("/etc/os-release")
-	if len(osRelease) == 0 {
-		osRelease, _ = os.ReadFile("/usr/lib/os-release")
+	d, err := deps.DetectDistribution("/")
+	if err != nil {
+		return "unknown"
 	}
-	rel := strings.ToLower(string(osRelease))
-	switch {
-	case regexp.MustCompile(`(?m)^id="?aerynos"?$`).MatchString(rel) || (lookPath("moss") != "" && exists("/.moss")):
-		return "aerynos"
-	case exists("/etc/arch-release") || lookPath("pacman") != "":
-		return "arch"
-	case exists("/etc/fedora-release") || strings.Contains(rel, "fedora"):
-		return "fedora"
-	case exists("/etc/debian_version"):
-		if strings.Contains(rel, "ubuntu") {
-			return "ubuntu"
-		}
-		return "debian"
-	case strings.Contains(rel, "opensuse") || exists("/etc/SuSE-release"):
-		return "opensuse"
-	case exists("/etc/void-release") || strings.Contains(rel, "void"):
-		return "void"
-	case exists("/etc/gentoo-release"):
-		return "gentoo"
-	case exists("/etc/NIXOS") || strings.Contains(rel, "nixos"):
-		return "nixos"
-	case exists("/etc/alpine-release"):
-		return "alpine"
-	}
-	return "unknown"
+	return d.Group
 }
 
 // usableSystemdUserManager is has_usable_systemd_user_manager: the private

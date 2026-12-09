@@ -88,6 +88,10 @@ func runDeps(args []string) int {
 	if distro == doctor.DetectOS() {
 		if m, err := deps.ManagerFor(distro, deps.RealSystem()); err == nil {
 			s := m.Resolve(p, nil)
+			if s.Err != nil {
+				ui.Log("inir deps").Error(s.Err)
+				return 1
+			}
 			steps = &s
 		}
 	}
@@ -140,7 +144,12 @@ func installPlan(p *deps.Plan, on map[string]bool, yes, dryRun bool) int {
 	// What is installed is known without the network: when nothing is missing, sources and the index
 	// stay as they are (on Arch the refresh is a full system upgrade).
 	t := ui.Current()
-	if s := m.Resolve(p, providers); len(s.Install)+len(s.Unavailable)+len(s.AUR)+len(s.Providers) == 0 {
+	initial := m.Resolve(p, providers)
+	if initial.Err != nil {
+		ui.Log("inir deps").Error(initial.Err)
+		return 1
+	}
+	if s := initial; len(s.Install)+len(s.Unavailable)+len(s.AUR)+len(s.Providers) == 0 {
 		ui.Card(os.Stdout, t.Success, "Everything is installed.")
 		return 0
 	}
@@ -149,17 +158,23 @@ func installPlan(p *deps.Plan, on map[string]bool, yes, dryRun bool) int {
 		ui.Step(os.Stdout, t, "Package sources")
 		if !dryRun {
 			if err := setup("provider", "repos").Run(); err != nil {
-				ui.Log("inir deps").Warn("package sources were not set up", "err", err)
+				ui.Log("inir deps").Error("package sources were not set up", "err", err)
+				return 1
 			}
 		}
 	}
 	if !dryRun {
 		ui.Step(os.Stdout, t, "Package index")
 		if err := m.Refresh(yes); err != nil {
-			ui.Log("inir deps").Warn("package index was not refreshed", "err", err)
+			ui.Log("inir deps").Error("package index was not refreshed", "err", err)
+			return 1
 		}
 	}
 	s := m.Resolve(p, providers)
+	if s.Err != nil {
+		ui.Log("inir deps").Error(s.Err)
+		return 1
+	}
 	ui.Step(os.Stdout, t, fmt.Sprintf("Packages: %d to install", len(s.Install)))
 	if len(s.Unavailable) > 0 {
 		lipgloss.Println("    " + lipgloss.NewStyle().Foreground(t.Error).Render("not in the repositories: "+strings.Join(s.Unavailable, " ")))
@@ -175,6 +190,9 @@ func installPlan(p *deps.Plan, on map[string]bool, yes, dryRun bool) int {
 		return 0
 	}
 	code := 0
+	if len(s.Unavailable) > 0 {
+		code = 1
+	}
 	if err := m.InstallPackages(s, yes); err != nil {
 		ui.Log("inir deps").Error("packages did not install", "err", err, "retry", "inir deps install")
 		code = 1

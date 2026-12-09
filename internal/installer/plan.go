@@ -48,6 +48,9 @@ func LoadPackages(setupDir, distro string) Packages {
 	missing := map[string]bool{}
 	if m, err := deps.ManagerFor(distro, deps.RealSystem()); err == nil {
 		s := m.Resolve(p, nil)
+		if s.Err != nil {
+			return Packages{}
+		}
 		for _, x := range append(append(s.Install, s.AUR...), s.Unavailable...) {
 			missing[x] = true
 		}

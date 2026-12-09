@@ -9,34 +9,38 @@ import (
 func fake(installed, available map[string]bool, ran *[]string) System {
 	return System{
 		Query: func(name string, args ...string) (string, int) {
-			p := args[len(args)-1]
 			switch name {
 			case "dpkg-query":
-				if len(args) > 3 {
-					out, code := "", 0
-					for _, q := range args[2:] {
-						if installed[q] {
-							out += q + "\tii \n"
-						} else {
-							code = 1
-						}
+				out, code := "", 0
+				for _, q := range args[2:] {
+					if installed[q] {
+						out += q + "\tii \n"
+					} else {
+						code = 1
 					}
-					return out, code
 				}
-				if installed[p] {
-					return "ii ", 0
-				}
-				return "", 1
+				return out, code
 			case "apt-cache":
-				if available[p] || installed[p] {
-					return "  Candidate: 1.0\n", 0
+				out := ""
+				for _, q := range args[1:] {
+					out += q + ":\n  Candidate: "
+					if available[q] || installed[q] {
+						out += "1.0\n"
+					} else {
+						out += "(none)\n"
+					}
 				}
-				return "  Candidate: (none)\n", 0
+				return out, 0
 			}
 			return "", 1
 		},
 		Run: func(name string, args ...string) error {
 			*ran = append(*ran, name+" "+strings.Join(args, " "))
+			for _, pkg := range args[2:] {
+				if available[pkg] {
+					installed[pkg] = true
+				}
+			}
 			return nil
 		},
 	}
@@ -114,6 +118,7 @@ func TestArchInstalledInOneQuery(t *testing.T) {
 
 func TestAerynosReadsMossLists(t *testing.T) {
 	var ran []string
+	fishInstalled := false
 	sys := System{
 		Query: func(name string, args ...string) (string, int) {
 			if name != "moss" || len(args) < 3 {
@@ -121,6 +126,9 @@ func TestAerynosReadsMossLists(t *testing.T) {
 			}
 			switch args[2] {
 			case "--installed":
+				if fishInstalled {
+					return "jq 1.8.1-3 - JSON\nfish 4.2.0-1 - Shell\n", 0
+				}
 				return "\x1b[1mjq\x1b[0m        1.8.1-3 - Command-line JSON processor\n", 0
 			case "--available":
 				return "fish      4.2.0-1 - Friendly shell\njq        1.8.1-3 - Command-line JSON processor\n", 0
@@ -128,6 +136,7 @@ func TestAerynosReadsMossLists(t *testing.T) {
 			return "", 1
 		},
 		Run: func(name string, args ...string) error {
+			fishInstalled = true
 			ran = append(ran, name+" "+strings.Join(args, " "))
 			return nil
 		},

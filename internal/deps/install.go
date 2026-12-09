@@ -6,7 +6,8 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/charmbracelet/x/ansi"
+	"context"
+	"time"
 )
 
 // System runs commands for an install; tests replace it.
@@ -21,7 +22,14 @@ type System struct {
 func RealSystem() System {
 	return System{
 		Query: func(name string, args ...string) (string, int) {
-			out, err := exec.Command(name, args...).Output()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.Env = append(os.Environ(), "LC_ALL=C")
+			out, err := cmd.Output()
+			if ctx.Err() != nil {
+				return "", 124
+			}
 			if ee, ok := err.(*exec.ExitError); ok {
 				return string(out), ee.ExitCode()
 			} else if err != nil {
@@ -30,6 +38,13 @@ func RealSystem() System {
 			return string(out), 0
 		},
 		Run: func(name string, args ...string) error {
+			if name == "sudo" && len(args) > 0 && packageManager(args[0]) {
+				code := RunPackageCommand(context.Background(), "auto", args, os.Stdin, os.Stdout, os.Stderr)
+				if code != 0 {
+					return fmt.Errorf("package transaction failed (exit %d)", code)
+				}
+				return nil
+			}
 			cmd := exec.Command(name, args...)
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 			cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
@@ -38,163 +53,38 @@ func RealSystem() System {
 	}
 }
 
-// Manager is one distro's package manager: what is installed, what the repos have, how to install.
+// Manager owns one distro's queries, transactions and postconditions.
 type Manager struct {
-	sys       System
-	installed func(pkg string) bool
-	// installedAll answers installed for many packages in one query; nil when the distro asks one by one.
-	// ok is false when the query itself failed.
-	installedAll func(pkgs []string) (set map[string]bool, ok bool)
-	available    func(pkg string) bool
-	// availableAll lists what the repositories offer in one go; nil when the distro asks one by one.
-	availableAll func() (set map[string]bool, ok bool)
-	install      func(pkgs []string, yes bool) error
-	// refresh brings the package index up to date before anything is resolved. On Arch that is the full
-	// upgrade setup install does too: a refresh without it is a partial upgrade.
+	sys     System
+	distro  string
+	install func(pkgs []string, yes bool) error
 	refresh func(yes bool) error
 }
 
-// ManagerFor returns the package manager of a distro from deps.Distros.
 func ManagerFor(distro string, sys System) (*Manager, error) {
-	ok := func(name string, args ...string) bool { _, code := sys.Query(name, args...); return code == 0 }
-	m := &Manager{sys: sys}
+	m := &Manager{sys: sys, distro: distro}
+	var refresh, install []string
+	flag := "-y"
 	switch distro {
 	case "arch":
-		m.installed = func(p string) bool { return ok("pacman", "-T", p) }
-		// pacman -T prints the arguments that are not satisfied and exits 127 when there are any.
-		m.installedAll = func(pkgs []string) (map[string]bool, bool) {
-			out, code := sys.Query("pacman", append([]string{"-T"}, pkgs...)...)
-			if code != 0 && code != 127 {
-				return nil, false
-			}
-			set := map[string]bool{}
-			for _, p := range pkgs {
-				set[p] = true
-			}
-			for _, p := range strings.Fields(out) {
-				set[p] = false
-			}
-			return set, true
-		}
-		m.available = func(p string) bool { return ok("pacman", "-Si", p) || ok("pacman", "-Sg", p) }
-		// Every sync package ("repo name version") and every group ("group package"): two queries
-		// instead of one per missing package, which on a fresh system was 0.2 s each, a hundred times.
-		m.availableAll = func() (map[string]bool, bool) {
-			pkgs, code := sys.Query("pacman", "-Sl")
-			if code != 0 {
-				return nil, false
-			}
-			set := map[string]bool{}
-			for _, line := range strings.Split(pkgs, "\n") {
-				if f := strings.Fields(line); len(f) >= 2 {
-					set[f[1]] = true
-				}
-			}
-			groups, _ := sys.Query("pacman", "-Sg")
-			for _, line := range strings.Split(groups, "\n") {
-				if f := strings.Fields(line); len(f) >= 1 {
-					set[f[0]] = true
-				}
-			}
-			return set, true
-		}
-		m.refresh = func(yes bool) error {
-			return sys.Run("sudo", yesFlag([]string{"pacman", "-Syu"}, yes, "--noconfirm")...)
-		}
-		m.install = func(pkgs []string, yes bool) error {
-			args := []string{"pacman", "-S", "--needed"}
-			if yes {
-				args = append(args, "--noconfirm")
-			}
-			return sys.Run("sudo", append(args, pkgs...)...)
-		}
+		refresh, install, flag = []string{"pacman", "-Syu"}, []string{"pacman", "-S", "--needed"}, "--noconfirm"
 	case "fedora":
-		m.installed = func(p string) bool { return ok("rpm", "-q", "--whatprovides", p) }
-		m.available = func(p string) bool {
-			out, code := sys.Query("dnf", "-q", "repoquery", "--whatprovides", p)
-			return code == 0 && strings.TrimSpace(out) != ""
-		}
-		m.refresh = func(bool) error { return sys.Run("sudo", "dnf", "makecache") }
-		m.install = func(pkgs []string, yes bool) error {
-			args := []string{"dnf", "install"}
-			if yes {
-				args = append(args, "-y")
-			}
-			return sys.Run("sudo", append(args, pkgs...)...)
-		}
+		refresh, install = []string{"dnf", "makecache"}, []string{"dnf", "install"}
 	case "debian", "ubuntu":
-		m.installed = func(p string) bool {
-			out, code := sys.Query("dpkg-query", "-W", "-f=${db:Status-Abbrev}", p)
-			return code == 0 && strings.HasPrefix(out, "ii")
-		}
-		// dpkg-query prints a line for each known package and exits 1 when some are unknown.
-		m.installedAll = func(pkgs []string) (map[string]bool, bool) {
-			out, code := sys.Query("dpkg-query", append([]string{"-W", "-f=${Package}\t${db:Status-Abbrev}\n"}, pkgs...)...)
-			if code != 0 && code != 1 {
-				return nil, false
-			}
-			set := map[string]bool{}
-			for _, line := range strings.Split(out, "\n") {
-				if name, status, found := strings.Cut(line, "\t"); found && strings.HasPrefix(status, "ii") {
-					set[name] = true
-				}
-			}
-			return set, true
-		}
-		m.available = func(p string) bool {
-			out, _ := sys.Query("apt-cache", "policy", p)
-			for _, line := range strings.Split(out, "\n") {
-				if f := strings.Fields(line); len(f) == 2 && f[0] == "Candidate:" {
-					return f[1] != "(none)"
-				}
-			}
-			return false
-		}
-		m.refresh = func(bool) error { return sys.Run("sudo", "apt-get", "update") }
-		m.install = func(pkgs []string, yes bool) error {
-			args := []string{"apt-get", "install"}
-			if yes {
-				args = append(args, "-y")
-			}
-			return sys.Run("sudo", append(args, pkgs...)...)
-		}
+		refresh, install = []string{"apt-get", "update"}, []string{"apt-get", "install"}
 	case "void":
-		m.installed = func(p string) bool { return ok("xbps-query", p) }
-		m.available = func(p string) bool { return ok("xbps-query", "-R", p) }
-		m.refresh = func(yes bool) error { return sys.Run("sudo", yesFlag([]string{"xbps-install", "-S"}, yes, "-y")...) }
-		m.install = func(pkgs []string, yes bool) error {
-			args := []string{"xbps-install"}
-			if yes {
-				args = append(args, "-y")
-			}
-			return sys.Run("sudo", append(args, pkgs...)...)
-		}
+		refresh, install = []string{"xbps-install", "-S"}, []string{"xbps-install"}
 	case "aerynos":
-		// moss pkg list prints "name  version-release - summary" a line, coloured on a terminal.
-		list := func(flag string) (map[string]bool, bool) {
-			out, code := sys.Query("moss", "pkg", "list", flag)
-			if code != 0 {
-				return nil, false
-			}
-			set := map[string]bool{}
-			for _, line := range strings.Split(ansi.Strip(out), "\n") {
-				if f := strings.Fields(line); len(f) >= 2 {
-					set[f[0]] = true
-				}
-			}
-			return set, true
-		}
-		m.installedAll = func([]string) (map[string]bool, bool) { return list("--installed") }
-		m.installed = func(p string) bool { set, _ := list("--installed"); return set[p] }
-		m.availableAll = func() (map[string]bool, bool) { return list("--available") }
-		m.available = func(p string) bool { set, _ := list("--available"); return set[p] }
-		m.refresh = func(bool) error { return sys.Run("sudo", "moss", "repo", "update") }
-		m.install = func(pkgs []string, yes bool) error {
-			// pkg add records them in the system-model, so the next moss sync keeps them
-			return sys.Run("sudo", append(yesFlag([]string{"moss", "pkg", "add"}, yes, "-y"), pkgs...)...)
-		}
+		refresh, install = []string{"moss", "repo", "update"}, []string{"moss", "pkg", "add"}
 	default:
 		return nil, fmt.Errorf("no package manager for %q", distro)
+	}
+	m.refresh = func(yes bool) error {
+		return sys.Run("sudo", yesFlag(append([]string{}, refresh...), yes && (distro == "arch" || distro == "void"), flag)...)
+	}
+	m.install = func(pkgs []string, yes bool) error {
+		args := yesFlag(append([]string{}, install...), yes, flag)
+		return sys.Run("sudo", append(args, pkgs...)...)
 	}
 	return m, nil
 }
@@ -212,7 +102,7 @@ func yesFlag(args []string, yes bool, flag string) []string {
 // HasAURHelper says whether paru or yay is there.
 func (m *Manager) HasAURHelper() bool {
 	for _, helper := range []string{"paru", "yay"} {
-		if _, code := m.sys.Query("sh", "-c", "command -v "+helper); code == 0 {
+		if _, code := m.sys.Query(helper, "--version"); code == 0 {
 			return true
 		}
 	}
@@ -221,6 +111,7 @@ func (m *Manager) HasAURHelper() bool {
 
 // Steps is what an install of a plan does on this machine, worked out before anything runs.
 type Steps struct {
+	Err         error    // a failed query never means a dependency is satisfied
 	Install     []string // repository packages still missing
 	Unavailable []string // asked for, not in any configured repository
 	AUR         []string // Arch: still missing, through the AUR helper
@@ -231,35 +122,26 @@ type Steps struct {
 // apart what the repositories do not have. Recipes not in providers (this distro's list) are skipped.
 func (m *Manager) Resolve(p *Plan, providers map[string]bool) Steps {
 	var s Steps
-	installed := m.installed
-	if m.installedAll != nil {
-		all := append(append([]string{}, p.Packages...), p.AUR...)
-		for _, alts := range p.First {
-			for _, alt := range alts {
-				all = append(all, strings.Split(alt, "+")...)
-			}
-		}
-		if set, ok := m.installedAll(all); ok {
-			installed = func(pkg string) bool { return set[pkg] }
+	all := append(append([]string{}, p.Packages...), p.AUR...)
+	for _, alts := range p.First {
+		for _, alt := range alts {
+			all = append(all, strings.Split(alt, "+")...)
 		}
 	}
-	available := m.available
-	if m.availableAll != nil {
-		var set map[string]bool
-		asked := false
-		available = func(pkg string) bool {
-			if !asked { // only when something is missing
-				asked = true
-				set, _ = m.availableAll()
-			}
-			if set == nil {
-				return m.available(pkg)
-			}
-			return set[pkg]
-		}
+	entries, err := ClassifyRepository(m.sys, m.distro, all)
+	if err != nil {
+		s.Err = err
+		return s
 	}
+	states := map[string]string{}
+	for _, entry := range entries {
+		states[entry.Package] = entry.State
+	}
+	installed := func(pkg string) bool { return states[pkg] == "installed" }
+	available := func(pkg string) bool { return states[pkg] == "available" }
 	want := append([]string{}, p.Packages...)
 	for _, alts := range p.First {
+		picked := false
 		for _, alt := range alts {
 			parts := strings.Split(alt, "+")
 			all := true
@@ -268,8 +150,12 @@ func (m *Manager) Resolve(p *Plan, providers map[string]bool) Steps {
 			}
 			if all {
 				want = append(want, parts...)
+				picked = true
 				break
 			}
+		}
+		if !picked {
+			s.Unavailable = append(s.Unavailable, strings.Join(alts, " | "))
 		}
 	}
 	seen := map[string]bool{}
@@ -301,25 +187,68 @@ func (m *Manager) Resolve(p *Plan, providers map[string]bool) Steps {
 
 // InstallPackages installs the repository packages of s in one transaction.
 func (m *Manager) InstallPackages(s Steps, yes bool) error {
+	if s.Err != nil {
+		return s.Err
+	}
 	if len(s.Install) == 0 {
 		return nil
 	}
-	return m.install(s.Install, yes)
+	if err := m.install(s.Install, yes); err != nil {
+		return err
+	}
+	return m.VerifyPackages(s.Install)
 }
 
 // InstallAUR installs Arch AUR packages with paru or yay, whichever is there.
 func (m *Manager) InstallAUR(s Steps, yes bool) error {
+	if s.Err != nil {
+		return s.Err
+	}
 	if len(s.AUR) == 0 {
 		return nil
 	}
 	for _, helper := range []string{"paru", "yay"} {
-		if _, code := m.sys.Query("sh", "-c", "command -v "+helper); code == 0 {
+		if _, code := m.sys.Query(helper, "--version"); code == 0 {
 			args := []string{"-S", "--needed"}
 			if yes {
 				args = append(args, "--noconfirm")
 			}
-			return m.sys.Run(helper, append(args, s.AUR...)...)
+			if err := m.sys.Run(helper, append(args, s.AUR...)...); err != nil {
+				return err
+			}
+			return m.VerifyPackages(s.AUR)
 		}
 	}
 	return fmt.Errorf("AUR packages need paru or yay: %s", strings.Join(s.AUR, " "))
+}
+
+// VerifyPackages checks the installed database after a successful transaction.
+// Repository availability alone is never an installation postcondition.
+func (m *Manager) VerifyPackages(pkgs []string) error {
+	entries, err := ClassifyRepository(m.sys, m.distro, pkgs)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, entry := range entries {
+		if entry.State == "installed" {
+			continue
+		}
+		if m.distro == "arch" {
+			// pacman groups are expanded for installation, but -T accepts only
+			// dependency names. Verify every group member in the local DB.
+			members, code := m.sys.Query("pacman", "-Sgq", entry.Package)
+			if code == 0 && len(strings.Fields(members)) > 0 {
+				_, code = m.sys.Query("pacman", append([]string{"-T"}, strings.Fields(members)...)...)
+				if code == 0 {
+					continue
+				}
+			}
+		}
+		missing = append(missing, entry.Package)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("package transaction returned success but dependencies are still missing: %s", strings.Join(missing, " "))
+	}
+	return nil
 }
