@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -208,6 +209,29 @@ func (t *Tree) Manifest(ctx context.Context, links map[string]string) ([]byte, e
 	return t.manifest(ctx, entries, links)
 }
 
+// Hash a regular file through the payload root. A caller may seed the
+// digest with a Git blob header when comparing an older checksum-less row.
+func digestFile(root *os.Root, name string, info fs.FileInfo, sum hash.Hash) (string, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	opened, statErr := f.Stat()
+	if statErr != nil || !sameEntry(info, opened) {
+		f.Close()
+		return "", fmt.Errorf("runtime file changed before hashing: %s", name)
+	}
+	_, readErr := io.Copy(sum, f)
+	after, statErr := f.Stat()
+	if err := errors.Join(readErr, statErr, f.Close()); err != nil {
+		return "", err
+	}
+	if !sameEntry(info, after) {
+		return "", fmt.Errorf("runtime file changed while hashing: %s", name)
+	}
+	return fmt.Sprintf("%x", sum.Sum(nil)), nil
+}
+
 func (t *Tree) manifest(ctx context.Context, entries []entry, links map[string]string) ([]byte, error) {
 	var out bytes.Buffer
 	for _, e := range entries {
@@ -224,26 +248,9 @@ func (t *Tree) manifest(ctx context.Context, entries []entry, links map[string]s
 				return nil, err
 			}
 			if info.Mode().IsRegular() {
-				f, err := t.root.OpenFile(e.name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-				if err != nil {
+				if hash, err = digestFile(t.root, e.name, info, sha256.New()); err != nil {
 					return nil, err
 				}
-				opened, statErr := f.Stat()
-				if statErr != nil || !sameEntry(info, opened) {
-					f.Close()
-					return nil, fmt.Errorf("runtime file changed before hashing: %s", e.name)
-				}
-				sum := sha256.New()
-				_, readErr := io.Copy(sum, f)
-				after, statErr := f.Stat()
-				err = errors.Join(readErr, statErr, f.Close())
-				if err != nil {
-					return nil, err
-				}
-				if !sameEntry(info, after) {
-					return nil, fmt.Errorf("runtime file changed while hashing: %s", e.name)
-				}
-				hash = fmt.Sprintf("%x", sum.Sum(nil))
 			}
 		}
 		fmt.Fprintf(&out, "%s:%s\n", e.name, hash)

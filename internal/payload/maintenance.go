@@ -336,12 +336,15 @@ func (t *Tree) ReconcileInstalled(ctx context.Context, target string, output io.
 }
 
 func MaintenanceCommand(ctx context.Context, args []string, output, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "modifications" {
+		return modificationCommand(ctx, args[1:], output, stderr)
+	}
 	if len(args) == 1 && args[0] == "--probe" {
 		fmt.Fprintln(output, "runtime-maintenance-v1")
 		return 0
 	}
 	if !(len(args) == 3 && (args[0] == "write" || args[0] == "reconcile") || len(args) == 4 && (args[0] == "orphans" || args[0] == "clean")) {
-		fmt.Fprintln(stderr, "runtime-maintenance: expected write SOURCE MANIFEST, reconcile SOURCE TARGET or orphans|clean SOURCE TARGET MANIFEST")
+		fmt.Fprintln(stderr, "runtime-maintenance: expected write SOURCE MANIFEST, reconcile SOURCE TARGET or orphans|clean SOURCE TARGET MANIFEST or modifications TARGET REPO")
 		return 2
 	}
 	t, err := Open(args[1])
