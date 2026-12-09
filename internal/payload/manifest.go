@@ -269,32 +269,115 @@ func (t *Tree) CreateManifest(ctx context.Context, links map[string]string, comm
 	if err != nil {
 		return err
 	}
+	return publishManifest(t.root, ".inir-manifest", commit, data, false, func() error {
+		if err := t.verify(ctx, entries, links); err != nil {
+			return err
+		}
+		if !installed() {
+			return errors.New("runtime identity changed meanwhile")
+		}
+		return nil
+	})
+}
+
+func readManifest(root *os.Root, name string) ([]byte, fs.FileInfo, error) {
+	info, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	const limit = 16 * 1024 * 1024
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, nil, fmt.Errorf("invalid installed manifest: %s", name)
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !sameEntry(info, opened) {
+		return nil, nil, errors.New("installed manifest changed while opening")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	after, statErr := root.Lstat(name)
+	if err != nil || len(data) > limit || statErr != nil || !sameEntry(info, after) {
+		return nil, nil, errors.New("installed manifest changed while reading")
+	}
+	return data, info, nil
+}
+
+func publishManifest(root *os.Root, target, commit string, data []byte, replace bool, validate func() error) error {
 	if strings.ContainsAny(commit, "\x00\n\r") {
 		return errors.New("invalid installed runtime commit")
+	}
+	before, info, err := readManifest(root, target)
+	if err != nil {
+		return err
+	}
+	if info != nil && !replace {
+		return os.ErrExist
+	}
+	unchanged := func() error {
+		current, after, err := readManifest(root, target)
+		if err != nil || (info == nil) != (after == nil) ||
+			info != nil && (!sameEntry(info, after) || !bytes.Equal(before, current)) {
+			return errors.New("installed manifest changed meanwhile")
+		}
+		return nil
+	}
+	if info != nil {
+		lines := bytes.SplitN(before, []byte("\n"), 4)
+		if len(lines) == 4 && string(lines[0]) == "# inir-manifest v2" &&
+			bytes.HasPrefix(lines[1], []byte("# generated: ")) &&
+			string(lines[2]) == "# commit: "+commit && bytes.Equal(lines[3], data) {
+			if err := validate(); err != nil {
+				return err
+			}
+			return unchanged()
+		}
 	}
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return err
 	}
 	name := fmt.Sprintf(".inir-manifest.%x", suffix)
-	f, err := t.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	mode := os.FileMode(0o644)
+	if info != nil {
+		mode = info.Mode().Perm()
+	}
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
-	defer t.root.Remove(name)
+	defer root.Remove(name)
 	_, err = fmt.Fprintf(f, "# inir-manifest v2\n# generated: %s\n# commit: %s\n", time.Now().Format(time.RFC3339), commit)
 	if err == nil {
 		_, err = f.Write(data)
 	}
-	err = errors.Join(err, f.Chmod(0o644), f.Sync(), f.Close())
+	err = errors.Join(err, f.Chmod(mode), f.Sync(), f.Close())
 	if err != nil {
 		return err
 	}
-	if err := t.verify(ctx, entries, links); err != nil {
+	if err := validate(); err != nil {
 		return err
 	}
-	if !installed() {
-		return errors.New("runtime identity changed meanwhile")
+	if err := unchanged(); err != nil {
+		return err
 	}
-	return t.root.Link(name, ".inir-manifest")
+	if info == nil {
+		err = root.Link(name, target)
+	} else {
+		err = root.Rename(name, target)
+	}
+	if err != nil {
+		return err
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
