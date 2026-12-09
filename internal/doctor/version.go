@@ -13,11 +13,18 @@ import (
 
 // versionRecord accepts actual JSON even on systems without jq. The two
 // identifying fields must be strings, not arbitrary JSON values.
-func versionRecord(data []byte) map[string]any {
+func versionObject(data []byte) map[string]any {
 	var record map[string]any
-	if json.Unmarshal(data, &record) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if !json.Valid(data) || decoder.Decode(&record) != nil {
 		return nil
 	}
+	return record
+}
+
+func versionRecord(data []byte) map[string]any {
+	record := versionObject(data)
 	for _, key := range []string{"version", "commit"} {
 		value, ok := record[key].(string)
 		if !ok || strings.TrimSpace(value) == "" {
@@ -103,39 +110,85 @@ func (c *checker) versionTracking(s *step) {
 		return
 	}
 	s.mend(problem, fix, func() error {
-		// Revalidate both the destination and the evidence immediately
-		// before modifying the record. Keep the old bytes if it was corrupt.
-		if isSymlink(file) {
-			return fmt.Errorf("%s is a symbolic link", file)
-		}
-		current, readErr := os.ReadFile(file)
-		if (missing && !errors.Is(readErr, os.ErrNotExist)) || (!missing && (readErr != nil || !bytes.Equal(current, old))) {
-			return fmt.Errorf("%s changed meanwhile", file)
-		}
-		if source != "" {
-			if current, err := os.ReadFile(source); err != nil || !bytes.Equal(current, replacement) {
-				return fmt.Errorf("%s changed meanwhile", source)
+		return publishVersionRecord(file, old, missing, replacement, func() error {
+			if source != "" {
+				if current, err := os.ReadFile(source); err != nil || !bytes.Equal(current, replacement) {
+					return fmt.Errorf("%s changed meanwhile", source)
+				}
 			}
-		}
-		if reconstructed {
-			// The checkout could have moved after the check. Rebuild the
-			// record from its current identity, but refuse a different HEAD.
-			current, err := c.linkedVersion(old)
-			if err != nil || versionRecord(current)["commit"] != versionRecord(replacement)["commit"] ||
-				versionRecord(current)["version"] != versionRecord(replacement)["version"] {
-				return errors.New("linked checkout changed meanwhile")
+			if reconstructed {
+				current, err := c.linkedVersion(old)
+				if err != nil || !sameVersionIdentity(current, replacement) {
+					return errors.New("linked checkout changed meanwhile")
+				}
 			}
+			return nil
+		})
+	})
+}
+
+func publishVersionRecord(path string, old []byte, missing bool, replacement []byte, validate func() error) error {
+	mode := os.FileMode(0o600)
+	var original os.FileInfo
+	check := func() error {
+		info, err := os.Lstat(path)
+		if missing && errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		if missing || err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not the original regular version record", path)
+		}
+		if original != nil && (!os.SameFile(original, info) || original.Mode() != info.Mode()) {
+			return fmt.Errorf("%s changed identity or permissions meanwhile", path)
+		}
+		current, _, err := readOptionalVersion(path)
+		if err != nil || !bytes.Equal(current, old) {
+			return fmt.Errorf("%s changed meanwhile", path)
+		}
+		if original == nil {
+			original, mode = info, info.Mode().Perm()
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if !missing && bytes.Equal(old, replacement) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".version-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(replacement)
+	if err := errors.Join(err, tmp.Chmod(mode), tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if err := validate(); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if !missing {
+		backup, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".bak-"+time.Now().Format("20060102-150405")+"-*")
+		if err != nil {
 			return err
 		}
-		if !missing {
-			if err := keepCopy(file); err != nil {
-				return err
-			}
+		_, err = backup.Write(old)
+		if err := errors.Join(err, backup.Chmod(mode), backup.Sync(), backup.Close()); err != nil {
+			os.Remove(backup.Name())
+			return err
 		}
-		return replaceFile(file, replacement)
-	})
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (c *checker) linkedVersion(old []byte) ([]byte, error) {
@@ -155,10 +208,8 @@ func (c *checker) linkedVersion(old []byte) ([]byte, error) {
 	}
 	// Preserve any fields we can read from an incomplete record. Set the
 	// ownership and update strategy from the proven linked runtime.
-	record := map[string]any{}
-	decoder := json.NewDecoder(bytes.NewReader(old))
-	decoder.UseNumber()
-	if decoder.Decode(&record) != nil || !json.Valid(old) || record == nil {
+	record := versionObject(old)
+	if record == nil {
 		record = map[string]any{}
 	}
 	record["version"], record["commit"], record["source"] = version, commit, "doctor"

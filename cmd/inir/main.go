@@ -6,15 +6,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/snowarch/inir-cli/internal/buildinfo"
 	"github.com/snowarch/inir-cli/internal/ui"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/snowarch/inir-cli/internal/activity"
 	"github.com/snowarch/inir-cli/internal/cli"
@@ -213,12 +216,32 @@ func main() {
 		case "ipc":
 			// `inir ipc TARGET FUNCTION ARGS` names a target outright, so a command of the same name
 			// (settings, hub) does not shadow it; the shell's own calls take this form.
-			if len(args) >= 3 && !strings.HasPrefix(args[1], "-") {
-				if code, handled := callTarget(args[1:]); handled {
+			if dir, targetArgs, ok := ipcArgs(args[1:]); ok {
+				if code, handled := callTargetIn(dir, targetArgs); handled {
 					os.Exit(code)
 				}
 			}
 		case "cli":
+			if len(args) >= 2 && args[1] == "update-context" {
+				if len(args) == 3 && args[2] == "--probe" {
+					fmt.Println("update-context-v1")
+					os.Exit(0)
+				}
+				if len(args) != 3 {
+					fmt.Fprintln(os.Stderr, "usage: inir cli update-context PAYLOAD")
+					os.Exit(2)
+				}
+				result, err := doctor.NewEnv().ResolveUpdateContext(args[2])
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "update context:", err)
+					os.Exit(1)
+				}
+				if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+					fmt.Fprintln(os.Stderr, "update context:", err)
+					os.Exit(1)
+				}
+				os.Exit(0)
+			}
 			if len(args) >= 2 && args[1] == "runtime-bundle" {
 				os.Exit(prebuilt.Command(context.Background(), args[2:], os.Stdout, os.Stderr))
 			}
@@ -268,10 +291,33 @@ func callIPC(args []string) (int, bool) {
 // callTarget makes `TARGET FUNCTION ARGS` an IPC call on the running shell when the shell
 // declares both; anything else goes to the launcher.
 func callTarget(args []string) (int, bool) {
-	if args[0] == "lock" && args[1] == "prepareSleep" {
+	return callTargetIn("", args)
+}
+
+func ipcArgs(args []string) (string, []string, bool) {
+	var dir string
+	for len(args) > 0 {
+		switch args[0] {
+		case "-c", "--config":
+			if len(args) < 2 || args[1] == "" {
+				return "", nil, false
+			}
+			dir, args = args[1], args[2:]
+		case "--":
+			args = args[1:]
+			return dir, args, len(args) >= 2 && !strings.HasPrefix(args[0], "-") && !strings.HasPrefix(args[1], "-")
+		default:
+			return dir, args, len(args) >= 2 && !strings.HasPrefix(args[0], "-") && !strings.HasPrefix(args[1], "-")
+		}
+	}
+	return "", nil, false
+}
+
+func callTargetIn(config string, args []string) (int, bool) {
+	if len(args) < 2 {
 		return 0, false
 	}
-	dir, pid, ok := windowShell("")
+	dir, pid, ok := windowShell(config)
 	if !ok {
 		return 0, false
 	}
@@ -286,21 +332,53 @@ func callTarget(args []string) (int, bool) {
 	if _, ok := target.Function(args[1]); !ok {
 		return 0, false
 	}
+	if target.Name == "lock" && args[1] == "prepareSleep" {
+		return 0, false
+	}
 	qs, ok := shell.Exe(fmt.Sprint(pid))
 	if !ok {
 		return 0, false
 	}
-	cmd := exec.Command(qs, append([]string{"ipc", "--pid", fmt.Sprint(pid), "call", target.Name}, args[1:]...)...)
-	cmd.Env = shellIPCEnv()
-	var stderr bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		// The instance went away or refused the call: the launcher retries,
-		// starts the shell if needed and reports the error in its own words.
-		return 0, false
+	argv := append([]string{"ipc", "--pid", fmt.Sprint(pid), "call", target.Name}, args[1:]...)
+	env := shellIPCEnv()
+	code := runTargetCommand(func() *exec.Cmd {
+		cmd := exec.Command(qs, argv...)
+		cmd.Env = env
+		return cmd
+	}, os.Stdin, os.Stdout, os.Stderr, 500*time.Millisecond)
+	return code, true
+}
+
+func runTargetCommand(command func() *exec.Cmd, in io.Reader, out, errOut io.Writer, readinessDelay time.Duration) int {
+	for attempt := 0; ; attempt++ {
+		var stdout, stderr bytes.Buffer
+		cmd := command()
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, &stdout, &stderr
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if attempt == 0 && errors.As(err, &exit) && exit.ExitCode() == 255 && stdout.Len() == 0 {
+			message := strings.TrimSpace(stderr.String())
+			if message == "Target not found." || message == "Not ready to accept queries yet." {
+				time.Sleep(readinessDelay)
+				continue
+			}
+		}
+		out.Write(stdout.Bytes())
+		errOut.Write(stderr.Bytes())
+		if err == nil {
+			return 0
+		}
+		if errors.As(err, &exit) {
+			if code := exit.ExitCode(); code >= 0 {
+				return code
+			}
+			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				return 128 + int(status.Signal())
+			}
+		}
+		fmt.Fprintln(errOut, "inir ipc:", err)
+		return 1
 	}
-	os.Stderr.Write(stderr.Bytes())
-	return 0, true
 }
 
 func runningShell() (string, bool) {
