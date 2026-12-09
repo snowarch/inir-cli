@@ -49,6 +49,12 @@ func InstallCLI(ctx context.Context, pinsFile, dest, releases string) error {
 	}
 	if releases == "" {
 		releases = "https://github.com/snowarch/inir-cli/releases/download/v" + pins.CLI.Version
+	} else {
+		// INIR_CLI_RELEASES explicitly selects a release directory, including
+		// local development candidates. Preserve the published bootstrap
+		// contract: that directory's checksum list identifies its artifacts.
+		// Default official releases remain bound to the base's checksum pin.
+		pins.CLI.Sha256 = nil
 	}
 	if filepath.IsAbs(releases) {
 		releases = (&url.URL{Scheme: "file", Path: releases}).String()

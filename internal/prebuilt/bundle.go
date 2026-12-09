@@ -241,6 +241,12 @@ func Fetch(ctx context.Context, o Options) error {
 			prepared := o
 			prepared.Preparing = true
 			if _, err := InstallAddon(ctx, prepared, part.Name); err != nil {
+				if errors.Is(err, ErrPackageAddon) {
+					if o.Out != nil {
+						fmt.Fprintf(o.Out, "%s is not supplied by this runtime package; enable its package option to use it\n", part.Name)
+					}
+					continue
+				}
 				return err
 			}
 			continue

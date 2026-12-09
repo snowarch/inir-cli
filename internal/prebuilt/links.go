@@ -243,6 +243,12 @@ func Activate(ctx context.Context, o Options) error {
 			ready := err == nil && strings.TrimSpace(string(marker)) == part.Sha256 && filesPresent(root, part.Name)
 			root.Close()
 			if !ready {
+				if packaged {
+					if o.Out != nil {
+						fmt.Fprintf(o.Out, "%s is unavailable in the package; preserving the package's runtime\n", part.Name)
+					}
+					continue
+				}
 				return fmt.Errorf("requested add-on %s is incomplete", part.Name)
 			}
 			continue

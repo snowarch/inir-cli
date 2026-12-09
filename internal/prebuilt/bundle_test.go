@@ -265,6 +265,27 @@ func TestRuntimeConcurrentFetchAndPackageStore(t *testing.T) {
 	if target, _ := os.Readlink(filepath.Join(o.DataHome, "inir/runtime/1")); target != filepath.Join(store, "runtime/1") {
 		t.Fatal(target)
 	}
+	// An unavailable optional package feature cannot cause downloads into
+	// the store or block activation of its otherwise usable parent runtime.
+	pins, _, err := ReadManifest(o.Pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins.Parts["qs-rs-webengine"] = Part{Dest: "runtime", With: "qs-rs", File: "absent-addon.tar.gz", Sha256: fmtHash([]byte("addon"))}
+	data, _ := json.Marshal(pins)
+	put(t, o.Pins, data, 0644)
+	o.Want = "qs-rs-webengine"
+	var notices bytes.Buffer
+	o.Out = &notices
+	if err := Fetch(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if err := Activate(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if notices.Len() == 0 {
+		t.Fatal("missing package feature was silently accepted")
+	}
 }
 
 func TestRuntimeLinkRecoveryAndForeignEdits(t *testing.T) {

@@ -21,7 +21,9 @@ func TestCLIFetchPinCompatibilityAndFailure(t *testing.T) {
 		pins := Manifest{}
 		pins.CLI.Version = "1.2.3"
 		if !legacy {
-			pins.CLI.Sha256 = map[string]string{runtime.GOARCH: fmtHash(archive)}
+			// An explicit release directory also serves local candidates with
+			// the same version and their own checksums (the existing VM contract).
+			pins.CLI.Sha256 = map[string]string{runtime.GOARCH: fmtHash([]byte("official archive"))}
 		}
 		data, _ := json.Marshal(pins)
 		put(t, pinsFile, data, 0644)
@@ -63,6 +65,7 @@ func TestCLIFetchPinCompatibilityAndFailure(t *testing.T) {
 		put(t, filepath.Join(dest, "inir"), old, 0755)
 		archive := runtimeArchive(t, testEntry{name: "inir", body: body})
 		put(t, filepath.Join(dir, "inir_linux_"+runtime.GOARCH+".tar.gz"), archive, 0644)
+		put(t, filepath.Join(dir, "checksums.txt"), []byte(fmtHash(archive)+"  inir_linux_"+runtime.GOARCH+".tar.gz\n"), 0644)
 		pins := Manifest{}
 		pins.CLI.Version = "1.2.3"
 		pins.CLI.Sha256 = map[string]string{runtime.GOARCH: fmtHash(archive)}

@@ -61,6 +61,8 @@ func parentMatches(runtime *os.Root, parent Part, before directoryID, preparing 
 	return nil
 }
 
+var ErrPackageAddon = errors.New("add-on must be supplied by the runtime package")
+
 func InstallAddon(ctx context.Context, o Options, name string) (changed bool, result error) {
 	if o.Disabled || !filepath.IsAbs(o.DataHome) || !filepath.IsAbs(o.Pins) {
 		return false, fmt.Errorf("prebuilt runtime add-ons are disabled or their paths are unavailable")
@@ -96,7 +98,7 @@ func InstallAddon(ctx context.Context, o Options, name string) (changed bool, re
 			strings.TrimSpace(string(parentMarker)) == parent.Sha256 && strings.TrimSpace(string(marker)) == part.Sha256 && filesPresent(root, name) {
 			return false, nil
 		}
-		return false, fmt.Errorf("WebEngine must be supplied by the runtime package; preserving its files")
+		return false, fmt.Errorf("%w: WebEngine is unavailable; preserving its files", ErrPackageAddon)
 	}
 	runtime, err := os.OpenRoot(home)
 	if err != nil {
