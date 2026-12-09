@@ -22,6 +22,7 @@ import (
 type lifecycleOptions struct {
 	dir               string
 	foreground, quiet bool
+	debug             bool
 }
 
 func parseLifecycle(action string, args []string) (lifecycleOptions, bool) {
@@ -39,6 +40,11 @@ func parseLifecycle(action string, args []string) (lifecycleOptions, bool) {
 				return o, false
 			}
 			o.foreground = args[i] == "--foreground"
+		case "--debug":
+			if action != "run" {
+				return o, false
+			}
+			o.debug = true
 		case "-q", "--quiet":
 			if action != "restart" {
 				return o, false
@@ -48,7 +54,30 @@ func parseLifecycle(action string, args []string) (lifecycleOptions, bool) {
 			return o, false
 		}
 	}
+	if o.debug {
+		o.foreground = true
+	}
 	return o, true
+}
+
+// Debug logging uses the same session ownership and environment as every
+// other native launch. It never delegates a failed stop or launch to Bash.
+func runDebugLogs(args []string) int {
+	opts, ok := parseLifecycle("run", append([]string{"--debug"}, args...))
+	if !ok {
+		fmt.Fprintln(os.Stderr, "usage: inir logs --debug [-c DIR]")
+		return 2
+	}
+	var stopArgs []string
+	if opts.dir != "" {
+		stopArgs = []string{"-c", opts.dir}
+	}
+	if code, _ := runLifecycle("stop", stopArgs); code != 0 {
+		return code
+	}
+	fmt.Fprintln(os.Stderr, "Starting foreground debug logging. Ctrl+C stops it; 'inir restart' resumes the shell.")
+	code, _ := runLifecycle("run", append(stopArgs, "--debug"))
+	return code
 }
 
 // Explicit payloads always win. Otherwise prefer an instance on this display,
@@ -269,6 +298,10 @@ func runLifecycle(action string, args []string) (int, bool) {
 	}
 	if err := prepareLaunch(e, qs, dir, run, e.Get("INIR_BASH_LAUNCHER"), sd); err != nil {
 		return fail(err)
+	}
+	if o.debug {
+		e["QS_DEBUG"] = "1"
+		e["QT_LOGGING_RULES"] = ""
 	}
 	if action == "restart" {
 		if err := shell.StopDisplay(path, display); err != nil {

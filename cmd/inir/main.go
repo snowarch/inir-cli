@@ -18,6 +18,7 @@ import (
 
 	"github.com/snowarch/inir-cli/internal/activity"
 	"github.com/snowarch/inir-cli/internal/cli"
+	"github.com/snowarch/inir-cli/internal/deps"
 	"github.com/snowarch/inir-cli/internal/doctor"
 	"github.com/snowarch/inir-cli/internal/installer"
 	"github.com/snowarch/inir-cli/internal/ipc"
@@ -29,11 +30,11 @@ import (
 
 func main() {
 	args := os.Args[1:]
-	// Whatever goes wrong in here, the bash launcher still answers.
+	// A failed native operation must never run a second implementation.
 	defer func() {
 		if r := recover(); r != nil {
-			ui.Log("inir").Error("crashed, the bash launcher takes over", "err", r)
-			delegate(args)
+			ui.Log("inir").Error("native operation crashed", "err", r)
+			os.Exit(1)
 		}
 	}()
 	if query, ok := menuOpens(args); ok {
@@ -79,6 +80,10 @@ func main() {
 			}
 			if code, handled := runLifecycle("run", args[1:]); handled {
 				os.Exit(code)
+			}
+		case "logs":
+			if len(args) > 1 && args[1] == "--debug" {
+				os.Exit(runDebugLogs(args[2:]))
 			}
 		case "start", "stop", "restart", "kill":
 			if code, handled := runLifecycle(args[0], args[1:]); handled {
@@ -214,6 +219,15 @@ func main() {
 				}
 			}
 		case "cli":
+			if len(args) >= 2 && args[1] == "runtime-bundle" {
+				os.Exit(prebuilt.Command(context.Background(), args[2:], os.Stdout, os.Stderr))
+			}
+			if len(args) >= 2 && args[1] == "third-party" {
+				os.Exit(deps.ExternalCommand(context.Background(), args[2:], os.Stdout, os.Stderr))
+			}
+			if len(args) >= 2 && args[1] == "dependency-provider" {
+				os.Exit(deps.Command(context.Background(), args[2:], os.Stdin, os.Stdout, os.Stderr))
+			}
 			if len(args) >= 2 && args[1] == "runtime-addon" {
 				os.Exit(runRuntimeAddon(args[2:]))
 			}

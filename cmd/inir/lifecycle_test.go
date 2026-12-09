@@ -17,6 +17,8 @@ func TestLifecycleFlags(t *testing.T) {
 	}{
 		{"run", nil, true, true, false, ""},
 		{"run", []string{"--daemon", "-c", "/tmp/c"}, true, false, false, "/tmp/c"},
+		{"run", []string{"--debug", "--daemon", "-c", "/tmp/c"}, true, true, false, "/tmp/c"},
+		{"stop", []string{"--debug"}, false, false, false, ""},
 		{"restart", []string{"-q", "--config", "/tmp/c"}, true, false, true, "/tmp/c"},
 		{"stop", []string{"--daemon"}, false, false, false, ""},
 		{"start", []string{"-c"}, false, false, false, ""},
