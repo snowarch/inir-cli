@@ -216,6 +216,12 @@ func InstallFile(ctx context.Context, o FileOptions) (bool, error) {
 			return false, err
 		}
 	}
+	// Raw executables do not pass through the archive extractor's fsync.
+	// Persist both bytes and executable mode before publishing the filename
+	// and its verification record.
+	if err := syncPrepared(root, prepared); err != nil {
+		return false, err
+	}
 	current, err := inspect(root, name)
 	now, statErr := os.Stat(parent)
 	if err != nil || !sameEntry(before, current) || statErr != nil || !os.SameFile(location, now) {
