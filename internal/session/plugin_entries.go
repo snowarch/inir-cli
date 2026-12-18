@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,9 +10,31 @@ import (
 )
 
 var pluginDesktopID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+var pluginMimeType = regexp.MustCompile(`^[a-z]+/[a-z0-9.+-]+$`)
+
+// componentDesktop is the optional plugin.json "desktop" object.
+type componentDesktop struct {
+	FileOpen bool     `json:"fileOpen"`
+	MimeType []string `json:"mimetype"`
+}
 
 func desktopValue(value string) string {
 	return strings.NewReplacer("\\", "\\\\", "\r", " ", "\n", " ", "\t", " ").Replace(value)
+}
+
+// readDesktopOverride reads a component's optional desktop entry override.
+func readDesktopOverride(path string) componentDesktop {
+	data, err := os.ReadFile(filepath.Join(path, "plugin.json"))
+	if err != nil {
+		return componentDesktop{}
+	}
+	var manifest struct {
+		Desktop componentDesktop `json:"desktop"`
+	}
+	if json.Unmarshal(data, &manifest) != nil {
+		return componentDesktop{}
+	}
+	return manifest.Desktop
 }
 
 // SyncPluginEntries publishes exactly the desktop entries of launchable Hub
@@ -49,7 +72,26 @@ func SyncPluginEntries(e Env, args []string) error {
 				break
 			}
 		}
-		body := fmt.Sprintf("[Desktop Entry]\nType=Application\nName=%s\nComment=%s\nIcon=%s\nExec=inir %s toggle\nCategories=Utility;\nTerminal=false\n", desktopValue(name), desktopValue(summary), desktopValue(icon), id)
+		desktop := readDesktopOverride(path)
+		exec := "inir " + id + " toggle"
+		mimeType := ""
+		if desktop.FileOpen {
+			valid := make([]string, 0, len(desktop.MimeType))
+			for _, value := range desktop.MimeType {
+				if pluginMimeType.MatchString(value) {
+					valid = append(valid, value)
+				}
+			}
+			if len(valid) > 0 {
+				exec = "inir " + id + " openFile %F"
+				mimeType = strings.Join(valid, ";") + ";"
+			}
+		}
+		body := fmt.Sprintf("[Desktop Entry]\nType=Application\nName=%s\nComment=%s\nIcon=%s\nExec=%s\n", desktopValue(name), desktopValue(summary), desktopValue(icon), desktopValue(exec))
+		if mimeType != "" {
+			body += fmt.Sprintf("MimeType=%s\n", desktopValue(mimeType))
+		}
+		body += "Categories=Utility;\nTerminal=false\n"
 		target, err := integrationSnapshot(filepath.Join(dir, file))
 		if err != nil {
 			return err
