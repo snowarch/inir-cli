@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +91,30 @@ func TestDownloadPrefersTheCountedCopy(t *testing.T) {
 	item["downloadUrl"] = srv.URL + "/not-yet-uploaded.tar.gz"
 	if got, err := e.download(item, Kinds[0]); err != nil || string(got) != string(data) {
 		t.Errorf("a missing release copy should fall back to the index's: %q %v", got, err)
+	}
+}
+
+func TestDownloadDoesNotRepeatSameBrokenSource(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write([]byte("bad checksum"))
+	}))
+	defer srv.Close()
+	e := &Env{Cache: t.TempDir()}
+	item := Item{"id": "clock", "version": "1.0.0", "sha256": packageDigest([]byte("good")), "downloadUrl": srv.URL, "packageUrl": srv.URL}
+	if _, err := e.download(item, Kinds[0]); err == nil || hits != 1 {
+		t.Fatalf("want a checksum failure on one request, got %v after %d", err, hits)
+	}
+}
+
+func TestFetchRejectsOversizeBeforeBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	if _, err := (&Env{}).fetch(srv.URL, 1024); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("expected a size error even for truncated body, got %v", err)
 	}
 }

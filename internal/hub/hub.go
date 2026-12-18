@@ -378,6 +378,12 @@ func (e *Env) fetch(raw string, limit int64) ([]byte, error) {
 			}
 			return nil, fail(ExitNetwork, "%s: HTTP %d", raw, resp.StatusCode)
 		}
+		// Reject a known oversized body before allocating a package-sized buffer.
+		// Keep the bounded reader for streams, decompression and inaccurate lengths.
+		if resp.ContentLength > limit {
+			resp.Body.Close()
+			return nil, fail(ExitIntegrity, "%s: larger than %d KB", raw, limit/1024)
+		}
 		body = resp.Body
 	}
 	defer body.Close()
@@ -985,23 +991,26 @@ func (e *Env) download(item Item, kind Kind) ([]byte, error) {
 	}
 	limit, _, _ := kind.limits()
 	// The counted copy first (the packages release); the one beside the index if it isn't there yet.
-	var data []byte
-	err := fail(ExitNetwork, "no download")
-	if d := str(item, "downloadUrl"); d != "" {
-		data, err = e.fetch(d, limit)
-	}
-	if err != nil || packageDigest(data) != want {
-		if data, err = e.fetch(str(item, "packageUrl"), limit); err != nil {
-			return nil, err
+	primary, fallback := str(item, "downloadUrl"), str(item, "packageUrl")
+	for _, source := range []string{primary, fallback} {
+		if source == "" {
+			continue
+		}
+		data, err := e.fetch(source, limit)
+		if err == nil && packageDigest(data) == want {
+			if err := writeAtomic(e.packageCache(item), data); err != nil {
+				return nil, err
+			}
+			return data, nil
+		}
+		if source == fallback || fallback == "" {
+			if err != nil {
+				return nil, err
+			}
+			break
 		}
 	}
-	if packageDigest(data) != want {
-		return nil, fail(ExitIntegrity, "%s: package does not match the checksum the hub lists; nothing was installed", str(item, "id"))
-	}
-	if err := writeAtomic(e.packageCache(item), data); err != nil {
-		return nil, err
-	}
-	return data, nil
+	return nil, fail(ExitIntegrity, "%s: package does not match the checksum the hub lists; nothing was installed", str(item, "id"))
 }
 
 func verifyNative(staging string, item Item, kind Kind) error {
