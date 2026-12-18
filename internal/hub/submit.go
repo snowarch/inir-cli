@@ -123,11 +123,10 @@ func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
 	canWrite := view.NameWithOwner == HubRepo && slices.Contains([]string{"ADMIN", "MAINTAIN", "WRITE"}, view.ViewerPermission)
 	if !forkOfHub && !canWrite {
 		remote = "fork"
-		if _, err := run("gh", "repo", "fork", HubRepo, "--remote", "--remote-name", remote); err != nil {
+		owner, err = forkForSubmission(view.NameWithOwner, remote, run)
+		if err != nil {
 			return err
 		}
-		login, _ := exec.Command("gh", "api", "user", "-q", ".login").Output()
-		owner = strings.TrimSpace(string(login))
 	}
 	if _, err := run("git", "push", "-u", remote, branch); err != nil {
 		return err
@@ -139,4 +138,22 @@ func (r *Repo) Submit(dir, base string, dryRun bool, say func(string)) error {
 	}
 	say("opened " + url + ": Check and the Hub's ownership and review policy determine whether it can merge")
 	return nil
+}
+
+// gh only accepts --remote for the current checkout. Verify its identity first.
+func forkForSubmission(repo, remote string, run func(...string) (string, error)) (string, error) {
+	if !strings.EqualFold(repo, HubRepo) {
+		return "", fail(ExitError, "cannot verify the current repository as %s or its fork", HubRepo)
+	}
+	login, err := run("gh", "api", "user", "-q", ".login")
+	if err != nil {
+		return "", err
+	}
+	if login == "" {
+		return "", fail(ExitError, "cannot determine the GitHub account for the fork")
+	}
+	if _, err := run("gh", "repo", "fork", "--remote", "--remote-name", remote); err != nil {
+		return "", err
+	}
+	return login, nil
 }
