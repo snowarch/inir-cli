@@ -1209,7 +1209,8 @@ func (e *Env) writeShellFiles() error {
 	var ids strings.Builder
 	tops, _ := os.ReadDir(filepath.Join(e.Shell, "modules"))
 	for _, d := range tops {
-		if qsImportPath.MatchString(d.Name()) && exists(filepath.Join(e.Shell, "modules", d.Name(), "plugin.json")) {
+		// Startup reads manifests by path. A component ID need not be a QML import name.
+		if (qsImportPath.MatchString(d.Name()) || idRE.MatchString(d.Name())) && exists(filepath.Join(e.Shell, "modules", d.Name(), "plugin.json")) {
 			ids.WriteString(d.Name() + "\n")
 		}
 	}

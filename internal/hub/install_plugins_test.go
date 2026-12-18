@@ -89,3 +89,18 @@ func TestInstallerPluginPreparedBridge(t *testing.T) {
 	}
 	assertFixture(t, filepath.Join(e.Shell, "modules", "fixture", "Panel.qml"), "fixture")
 }
+
+func TestPluginListIncludesHyphenatedComponent(t *testing.T) {
+	e := transactionEnv(t)
+	e.Shell = t.TempDir()
+	for _, id := range []string{"ii", "rest-mode-plus", "unsafe.name"} {
+		writeFixture(t, filepath.Join(e.Shell, "modules", id, "plugin.json"), "{}")
+	}
+	if err := e.writeShellFiles(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(e.Shell, PluginList))
+	if err != nil || string(b) != "ii\nrest-mode-plus\n" {
+		t.Fatalf("unexpected startup list %q (%v)", b, err)
+	}
+}
