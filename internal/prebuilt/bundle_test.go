@@ -396,3 +396,52 @@ func TestVerifiedExternalFile(t *testing.T) {
 		t.Fatal("changed external target")
 	}
 }
+
+func TestGitArchiveRoot(t *testing.T) {
+	// git archive emits the revision as a global PAX record before the root.
+	dir := t.TempDir()
+	file := filepath.Join(dir, "source.tar")
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := tar.NewWriter(f)
+	for _, h := range []*tar.Header{
+		{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "revision"}},
+		{Name: "theme/links/alias.svg", Typeflag: tar.TypeSymlink, Linkname: "icon.svg"},
+		{Name: "theme/", Typeflag: tar.TypeDir, Mode: 0755},
+		{Name: "theme/install.sh", Typeflag: tar.TypeReg, Mode: 0755, Size: 2},
+	} {
+		if err := w.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = w.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	if err = errors.Join(w.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, err = unpackArchive(t.Context(), file, root, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if dest, err := root.Readlink("links/alias.svg"); err != nil || dest != "icon.svg" {
+		t.Fatalf("alias: %q %v", dest, err)
+	}
+	strict, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer strict.Close()
+	if _, err = extractArchive(t.Context(), file, strict, 1); err == nil || !strings.Contains(err.Error(), "broken archive link") {
+		t.Fatalf("runtime must reject missing targets: %v", err)
+	}
+	if data, err := root.ReadFile("install.sh"); err != nil || string(data) != "ok" {
+		t.Fatalf("install script: %q %v", data, err)
+	}
+}

@@ -60,7 +60,7 @@ func PrepareArchive(ctx context.Context, raw, sha, target string, strip int) (re
 	if err != nil {
 		return err
 	}
-	_, err = extractArchive(ctx, filepath.Join(parent, archive), stage, strip)
+	_, err = unpackArchive(ctx, filepath.Join(parent, archive), stage, strip, true)
 	stage.Close()
 	if err != nil {
 		return err
@@ -90,6 +90,10 @@ func PrepareArchive(ctx context.Context, raw, sha, target string, strip int) (re
 // links. Links are created last, so no archive entry can redirect later writes.
 // Both source builds and prebuilt bundles use this validation boundary.
 func extractArchive(ctx context.Context, archive string, root *os.Root, strip int) ([]archiveEntry, error) {
+	return unpackArchive(ctx, archive, root, strip, false)
+}
+
+func unpackArchive(ctx context.Context, archive string, root *os.Root, strip int, source bool) ([]archiveEntry, error) {
 	f, err := os.Open(archive)
 	if err != nil {
 		return nil, err
@@ -293,6 +297,10 @@ func extractArchive(ctx context.Context, archive string, root *os.Root, strip in
 			if err != nil {
 				return nil, err
 			}
+			// git archive writes the revision as global PAX metadata, outside the payload tree.
+			if h.Typeflag == tar.TypeXGlobalHeader {
+				continue
+			}
 			if err := add(h.Name, h.FileInfo().Mode(), h.Size, h.Linkname, h.Typeflag == tar.TypeLink, tr); err != nil {
 				return nil, err
 			}
@@ -318,6 +326,11 @@ func extractArchive(ctx context.Context, archive string, root *os.Root, strip in
 	}
 	for _, link := range links {
 		if _, err := root.Stat(link.name); err != nil {
+			// Source recipes can assemble icons and aliases from separate trees.
+			// Keep runtime bundles strict and reject escapes and loops everywhere.
+			if source && !link.hard && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return nil, fmt.Errorf("unconfined or broken archive link %s: %w", link.name, err)
 		}
 	}
