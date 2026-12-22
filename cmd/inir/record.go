@@ -22,6 +22,7 @@ import (
 type recordOptions struct {
 	region, output                 string
 	sound, fullscreen, stop, probe bool
+	replay, saveReplay             bool
 }
 
 func parseRecord(args []string) (recordOptions, error) {
@@ -34,6 +35,10 @@ func parseRecord(args []string) (recordOptions, error) {
 			o.sound = true
 		case "--fullscreen":
 			o.fullscreen = true
+		case "--replay":
+			o.replay, o.fullscreen = true, true
+		case "--save-replay":
+			o.saveReplay = true
 		case "--stop":
 			o.stop = true
 		case "--probe-capabilities":
@@ -51,6 +56,9 @@ func parseRecord(args []string) (recordOptions, error) {
 		default:
 			return o, fmt.Errorf("unknown recorder option %q", a)
 		}
+	}
+	if (o.replay && (o.stop || o.probe)) || (o.saveReplay && (o.fullscreen || o.stop || o.probe || o.sound || o.output != "" || o.region != "")) {
+		return o, errors.New("conflicting replay options")
 	}
 	if o.fullscreen && o.region != "" {
 		return o, errors.New("choose fullscreen or region")
@@ -488,8 +496,28 @@ func stopRecorder(pid int, socket string) error {
 
 	return errors.New("recorder did not exit")
 }
-func (r *recorder) writeStatus(pid int, device, active string) error {
-	b, err := json.Marshal(map[string]any{"recorderPid": pid, "requestedAudioMode": r.audioMode, "activeAudioMode": active, "audioFallback": active != r.audioMode, "audioSource": device})
+func (r *recorder) saveReplay(socket string) error {
+	data, err := os.ReadFile(filepath.Join(r.state, "recorder-status.json"))
+	var status struct {
+		RecorderPid int
+		Replay      bool
+	}
+	if err != nil || json.Unmarshal(data, &status) != nil || !status.Replay || status.RecorderPid <= 0 {
+		return errors.New("no active replay buffer")
+	}
+	fd, err := unix.PidfdOpen(status.RecorderPid, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if !recorderOwns(status.RecorderPid, socket) {
+		return errors.New("replay belongs to another session")
+	}
+	return unix.PidfdSendSignal(fd, unix.SIGUSR1, nil, 0)
+}
+
+func (r *recorder) writeStatus(pid int, device, active string, replay bool) error {
+	b, err := json.Marshal(map[string]any{"recorderPid": pid, "replay": replay, "requestedAudioMode": r.audioMode, "activeAudioMode": active, "audioFallback": active != r.audioMode, "audioSource": device})
 	if err != nil {
 		return err
 	}
@@ -575,7 +603,16 @@ func runRecord(args []string) int {
 	if st, e := os.Stat(socket); e != nil || st.Mode()&os.ModeSocket == 0 {
 		return fail(errors.New("Wayland socket unavailable"))
 	}
+	if o.saveReplay {
+		if err := r.saveReplay(socket); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
 	if pids := recorderPIDs(r.e); len(pids) > 0 {
+		if o.replay {
+			return fail(errors.New("recording already active"))
+		}
 		for _, pid := range pids {
 			if err = stopRecorder(pid, socket); err != nil {
 				return fail(err)
@@ -627,18 +664,21 @@ func runRecord(args []string) int {
 	if err = os.MkdirAll(save, 0700); err != nil {
 		return fail(err)
 	}
-	base := r.output("date", "+"+r.v("recordingNameFormat", "recording_%Y-%m-%d_%H.%M.%S"))
-	if base == "" || base == "." || base == ".." || filepath.Base(base) != base {
-		return fail(errors.New("invalid recording filename"))
-	}
-	file := filepath.Join(save, base+".mp4")
-	for i := 1; ; i++ {
-		if _, e := os.Lstat(file); os.IsNotExist(e) {
-			break
-		} else if e != nil {
-			return fail(e)
+	file := save
+	if !o.replay {
+		base := r.output("date", "+"+r.v("recordingNameFormat", "recording_%Y-%m-%d_%H.%M.%S"))
+		if base == "" || base == "." || base == ".." || filepath.Base(base) != base {
+			return fail(errors.New("invalid recording filename"))
 		}
-		file = filepath.Join(save, fmt.Sprintf("%s_%d.mp4", base, i))
+		file = filepath.Join(save, base+".mp4")
+		for i := 1; ; i++ {
+			if _, e := os.Lstat(file); os.IsNotExist(e) {
+				break
+			} else if e != nil {
+				return fail(e)
+			}
+			file = filepath.Join(save, fmt.Sprintf("%s_%d.mp4", base, i))
+		}
 	}
 	geometry := o.region
 	selectArgs := []string{}
@@ -685,6 +725,9 @@ func runRecord(args []string) int {
 		}
 		selectArgs = append(selectArgs, "-w", region)
 	}
+	if o.replay {
+		selectArgs = append(selectArgs, "-r", "30", "-c", "mp4", "-replay-storage", "ram")
+	}
 	device, active := r.audio(o.sound)
 	if !o.sound {
 		r.audioMode = "none"
@@ -722,7 +765,7 @@ func runRecord(args []string) int {
 			_ = stopChild()
 			return e
 		}
-		if e := r.writeStatus(pid, device, active); e != nil {
+		if e := r.writeStatus(pid, device, active, o.replay); e != nil {
 			_ = stopChild()
 			return e
 		}
@@ -751,6 +794,9 @@ func runRecord(args []string) int {
 	}
 	cleanupStatus()
 	_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+	if o.replay {
+		return 0
+	}
 	if st, e := os.Stat(file); e != nil || st.Size() == 0 {
 		return fail(errors.New("GPU Screen Recorder did not produce a video"))
 	}
