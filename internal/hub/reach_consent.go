@@ -72,7 +72,7 @@ func declaredReach(item Item) *Reach {
 // Only the core families from the paired official channels are the platform itself. Community items,
 // including items with the owner's authorship, are reviewed independently of a base update.
 func platformFamily(item Item) bool {
-	return str(item, "kind") == "family" && slices.Contains([]string{"ii", "iris", "waffle", "nihil"}, str(item, "id")) &&
+	return str(item, "kind") == "family" && slices.Contains([]string{"ii", "iris", "waffle", "nihil", "ansi"}, str(item, "id")) &&
 		(str(item, "source") == Official || str(item, "source") == Prerelease)
 }
 

@@ -78,7 +78,7 @@ func configAction() error {
 		family, _ := configValue(cfg, defaults, "panelFamily").(string)
 		before := family
 		if err := configForm(huh.NewSelect[string]().Title("Select panel family").
-			Options(huh.NewOptions("ii", "waffle", "iris", "nihil")...).Value(&family)); err != nil {
+			Options(huh.NewOptions("ii", "waffle", "iris", "nihil", "ansi")...).Value(&family)); err != nil {
 			return err
 		}
 		if family == "" || family == before {
