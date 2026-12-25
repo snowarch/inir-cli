@@ -99,8 +99,9 @@ func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
 	e.setIfEmpty("QSG_ATLAS_WIDTH", "1024")
 	e.setIfEmpty("QSG_ATLAS_HEIGHT", "1024")
 	// jemalloc's defaults keep what the QML engine and video decoders free (~290 MB on 16 threads): two arenas and
-	// a 1 s decay give it back at no measurable CPU cost.
-	e.setIfEmpty("MALLOC_CONF", "background_thread:true,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcache_max:4096")
+	// a 1 s decay give it back at no measurable CPU cost. thp:never: with the kernel's huge pages on "always", what
+	// jemalloc gave back stayed counted in 2 MB pages (276 MB of a 1.27 GB shell after an hour of use).
+	e.setIfEmpty("MALLOC_CONF", "thp:never,background_thread:true,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcache_max:4096")
 	mesaGlthread(e)
 	platformTheme(e)
 	if e["XDG_DATA_DIRS"] == "" {
