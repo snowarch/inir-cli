@@ -9,53 +9,22 @@ import (
 )
 
 func TestCompositorSettingsFiles(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "binds [personal]")
-	defaults := filepath.Join(root, "defaults.toml")
-	if err := os.WriteFile(defaults, []byte("# shipped\n"), 0644); err != nil {
+	dir := filepath.Join(t.TempDir(), "binds [personal]")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	own, missing := filepath.Join(dir, "95-settings.toml"), filepath.Join(dir, "missing.toml")
+	body := "# personal \"quote\" $literal `value`\n"
+	if err := os.WriteFile(own, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, stderr bytes.Buffer
-	run := func(args ...string) {
-		t.Helper()
-		out.Reset()
-		if err := CompositorSettings(args, &out, &stderr); err != nil {
-			t.Fatalf("%v: %v", args[0], err)
-		}
-	}
-	read := func(path, want string) {
-		t.Helper()
-		b, err := os.ReadFile(path)
-		if err != nil || string(b) != want {
-			t.Fatalf("%s: got %q, %v; want %q", path, b, err, want)
-		}
-	}
-	body := "# personal \"quote\" $literal `value`\n"
-	run("rin-binds-write", dir, body, defaults)
-	own := filepath.Join(dir, "95-settings.toml")
-	shipped := filepath.Join(dir, "70-inir.toml")
-	read(shipped, "# shipped\n")
-	read(own, body)
-	if err := os.Chmod(own, 0600); err != nil {
+	if err := CompositorSettings([]string{"files", missing, own}, &out, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	run("rin-binds-write", dir, body+"# second\n", defaults)
-	read(own, body+"# second\n")
-	if info, err := os.Stat(own); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("permissions changed: %v %v", info, err)
-	}
-	run("rin-binds-read", dir)
-	if got, want := out.String(), "\n#@@inir-file "+shipped+"\n# shipped\n\n#@@inir-file "+own+"\n"+body+"# second\n"; got != want {
+	if got, want := out.String(), "\n#@@inir-file "+missing+"\n\n#@@inir-file "+own+"\n"+body; got != want {
 		t.Fatalf("framing: got %q; want %q", got, want)
 	}
-	missing := filepath.Join(dir, "missing.toml")
-	run("files", missing, own)
-	if !strings.HasPrefix(out.String(), "\n#@@inir-file "+missing+"\n\n#@@inir-file "+own+"\n") {
-		t.Fatalf("missing file framing: %q", out.String())
-	}
-	rules := filepath.Join(root, "rules")
-	run("rin-rules-write", rules, body)
-	read(filepath.Join(rules, "90-settings.toml"), body)
 }
 
 func TestCompositorSettingsUmbrielLink(t *testing.T) {

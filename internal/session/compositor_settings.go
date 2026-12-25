@@ -44,24 +44,8 @@ func CompositorSettings(args []string, out, stderr io.Writer) error {
 		return publishCompositorFile(path, body)
 	}
 	switch args[0] {
-	case "files", "rin-binds-read":
-		paths := args[1:]
-		if args[0] == "rin-binds-read" {
-			if len(args) != 2 {
-				break
-			}
-			var err error
-			paths, err = compositorTOMLFiles(args[1])
-			if err != nil {
-				return err
-			}
-		}
-		for _, path := range paths {
-			if args[0] == "rin-binds-read" {
-				if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
-					continue
-				}
-			}
+	case "files":
+		for _, path := range args[1:] {
 			if _, err := fmt.Fprintf(out, "\n#@@inir-file %s\n", path); err != nil {
 				return err
 			}
@@ -70,38 +54,6 @@ func CompositorSettings(args []string, out, stderr io.Writer) error {
 			}
 		}
 		return nil
-	case "rin-binds-write":
-		if len(args) != 4 {
-			break
-		}
-		dir, body, defaults := args[1], args[2], args[3]
-		paths, err := compositorTOMLFiles(dir)
-		if err != nil {
-			return err
-		}
-		haveBinds := false
-		for _, path := range paths {
-			if filepath.Base(path) != "95-settings.toml" {
-				haveBinds = true
-				break
-			}
-		}
-		if !haveBinds {
-			if st, err := os.Stat(defaults); err == nil && st.Mode().IsRegular() {
-				b, err := os.ReadFile(defaults)
-				if err != nil {
-					return err
-				}
-				if err = write(filepath.Join(dir, "70-inir.toml"), b); err != nil {
-					return err
-				}
-			}
-		}
-		return write(filepath.Join(dir, "95-settings.toml"), []byte(body))
-	case "rin-rules-write":
-		if len(args) == 3 {
-			return write(filepath.Join(args[1], "90-settings.toml"), []byte(args[2]))
-		}
 	case "hypr-write", "hypr-link":
 		if len(args) != 3 {
 			break
@@ -258,29 +210,6 @@ func linkUmbrielSettings(path string) error {
 		return fmt.Errorf("custom includes: add config.d/95-settings.toml manually")
 	}
 	return write(append(append([]byte(nil), b...), []byte("\n# What iNiR Settings changes\n[include.optional]\nfiles = [\"config.d/95-settings.toml\"]\n")...))
-}
-
-// Read sorted directory entries without interpreting characters in the parent
-// directory as glob syntax.
-func compositorTOMLFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".toml") {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
-			paths = append(paths, path)
-		}
-	}
-	return paths, nil
 }
 
 func compositorSettingsSnapshot(path string) ([]byte, os.FileInfo, error) {

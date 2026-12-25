@@ -794,15 +794,11 @@ func (c *checker) niriRunning(s *step) {
 	// Resolve afresh on each diagnosis, including the check after a repair.
 	// The manager's old environment is not evidence of the current display.
 	raw := c.e.processCompositorEnv()
-	if raw.Get("RIN_SOCKET") != "" && session.Compositor(raw) == "" {
-		s.fail("No supported compositor session detected")
-		return
-	}
 	sd := session.NewSystemd(c.e.RuntimeHome)
 	e := session.Resolve(session.NewEnv(raw.List()), sd)
 	name := session.Compositor(e)
 	if name == "niri" || (name == "" && e.Get("XDG_CURRENT_DESKTOP") == "" &&
-		raw.Get("DISPLAY") == "" && raw.Get("RIN_SOCKET") == "") {
+		raw.Get("DISPLAY") == "") {
 		if sock, display, ok := sd.NiriSockets(e); ok {
 			if (raw.Get("WAYLAND_DISPLAY") == "" || raw.Get("WAYLAND_DISPLAY") == display) &&
 				(raw.Get("NIRI_SOCKET") == "" || raw.Get("NIRI_SOCKET") == sock) {

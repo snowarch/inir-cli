@@ -114,19 +114,17 @@ func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
 		e["XDG_DATA_DIRS"] = dirs
 	}
 	if desktopIs(e, "jay") {
-		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
 		if display := JayDisplay(e); display != "" {
 			e["WAYLAND_DISPLAY"] = display
 		}
 	} else if desktopIs(e, "hyprland") {
-		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET")
+		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET")
 	} else if desktopIs(e, "umbriel") {
-		e.Unset("NIRI_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
-	} else if desktopIs(e, "rin") {
-		e.Unset("NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+		e.Unset("NIRI_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
 	} else if desktopIs(e, "niri") || !foreignCompositor(e) {
 		if desktopIs(e, "niri") {
-			e.Unset("UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+			e.Unset("UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
 		}
 		if socket, display, ok := sd.NiriSockets(e); ok && (e.Get("WAYLAND_DISPLAY") == "" || e.Get("WAYLAND_DISPLAY") == display) && (e.Get("NIRI_SOCKET") == "" || e.Get("NIRI_SOCKET") == socket) {
 			e["NIRI_SOCKET"] = socket
@@ -299,12 +297,12 @@ func foreignCompositor(e Env) bool {
 	if desktopIs(e, "niri") {
 		return false
 	}
-	for _, name := range []string{"jay", "hyprland", "umbriel", "rin"} {
+	for _, name := range []string{"jay", "hyprland", "umbriel"} {
 		if desktopIs(e, name) {
 			return true
 		}
 	}
-	return e["UMBRIEL_SOCKET"] != "" || e["RIN_SOCKET"] != "" || e["HYPRLAND_INSTANCE_SIGNATURE"] != ""
+	return e["UMBRIEL_SOCKET"] != "" || e["HYPRLAND_INSTANCE_SIGNATURE"] != ""
 }
 
 func JayDisplay(e Env) string {
@@ -435,7 +433,7 @@ func sessionEnvironment(e Env, sd *Systemd) {
 	if len(sys) == 0 {
 		return
 	}
-	for _, k := range []string{"WAYLAND_DISPLAY", "NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "DISPLAY", "XDG_SESSION_TYPE",
+	for _, k := range []string{"WAYLAND_DISPLAY", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "DISPLAY", "XDG_SESSION_TYPE",
 		"XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "XCURSOR_THEME", "XCURSOR_SIZE", "LANG",
 		"LC_ALL", "XDG_MENU_PREFIX", "ELECTRON_OZONE_PLATFORM_HINT", "QT_STYLE_OVERRIDE", "GDK_BACKEND"} {
 		if v := sys[k]; e[k] == "" && v != "" {

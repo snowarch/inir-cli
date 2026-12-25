@@ -68,7 +68,7 @@ func TestPrepareJayKeepsItsPrivilegedDisplay(t *testing.T) {
 	if e.Get("WAYLAND_DISPLAY") != "wayland-1.jay" {
 		t.Fatalf("Jay display was replaced: %q", e.Get("WAYLAND_DISPLAY"))
 	}
-	for _, key := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
+	for _, key := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
 		if e.Has(key) {
 			t.Errorf("stale %s reached Jay", key)
 		}
@@ -82,7 +82,6 @@ func TestPrepareUsesSelectedCompositor(t *testing.T) {
 	for _, tc := range []struct{ desktop, key, value string }{
 		{"Hyprland", "HYPRLAND_INSTANCE_SIGNATURE", "hypr-instance"},
 		{"umbriel", "UMBRIEL_SOCKET", "/umbriel.sock"},
-		{"rin", "RIN_SOCKET", "/rin.sock"},
 	} {
 		t.Run(tc.desktop, func(t *testing.T) {
 			home := t.TempDir()
@@ -96,13 +95,13 @@ func TestPrepareUsesSelectedCompositor(t *testing.T) {
 				t.Fatal(err)
 			}
 			e := Env{"HOME": home, "XDG_RUNTIME_DIR": home, "XDG_CURRENT_DESKTOP": tc.desktop, "WAYLAND_DISPLAY": "wayland-2"}
-			sys := map[string]string{"WAYLAND_DISPLAY": "wayland-2", "NIRI_SOCKET": "/stale/niri.sock", "UMBRIEL_SOCKET": "/stale/umbriel.sock", "RIN_SOCKET": "/stale/rin.sock", "HYPRLAND_INSTANCE_SIGNATURE": "stale-hypr"}
+			sys := map[string]string{"WAYLAND_DISPLAY": "wayland-2", "NIRI_SOCKET": "/stale/niri.sock", "UMBRIEL_SOCKET": "/stale/umbriel.sock", "HYPRLAND_INSTANCE_SIGNATURE": "stale-hypr"}
 			sys[tc.key] = tc.value
 			Prepare(e, "/nonexistent/qs", home, "/bin/inir", "/l/inir", &Systemd{probed: true, env: sys})
 			if e.Get("WAYLAND_DISPLAY") != "wayland-2" || e.Get(tc.key) != tc.value {
 				t.Fatalf("wrong session: %v", e)
 			}
-			for _, key := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
+			for _, key := range []string{"NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
 				if key != tc.key && e.Has(key) {
 					t.Errorf("stale %s reached %s", key, tc.desktop)
 				}

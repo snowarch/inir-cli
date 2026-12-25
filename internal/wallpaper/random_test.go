@@ -96,8 +96,8 @@ func TestCompositorAndWorkspaceSelection(t *testing.T) {
 	if got := compositorName(func(k string) string { return values[k] }); got != "niri" {
 		t.Fatalf("compositor = %q", got)
 	}
-	values = map[string]string{"RIN_SOCKET": "/run/rin.sock"}
-	if got := compositorName(func(k string) string { return values[k] }); got != "rin" {
+	values = map[string]string{"UMBRIEL_SOCKET": "/run/umbriel.sock"}
+	if got := compositorName(func(k string) string { return values[k] }); got != "umbriel" {
 		t.Fatalf("socket compositor = %q", got)
 	}
 

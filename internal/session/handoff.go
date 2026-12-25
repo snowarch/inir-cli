@@ -64,7 +64,7 @@ func Handoff(e Env, mode string) error {
 	if st, err := os.Stat(display); err != nil || st.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("Wayland socket unavailable: %s", display)
 	}
-	keys := []string{"PATH", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "RIN_SOCKET", "XDG_MENU_PREFIX"}
+	keys := []string{"PATH", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_MENU_PREFIX"}
 	// Explicit empty values clear a previous login's compositor variables.
 	for _, key := range keys {
 		if !e.Has(key) {

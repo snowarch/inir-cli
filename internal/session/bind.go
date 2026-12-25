@@ -240,9 +240,6 @@ func bindCommand(e Env, reg *ipc.Registry, family string, args []string, out, st
 		args = args[1:]
 	}
 	comp := Compositor(e)
-	if slices.Contains(strings.Split(strings.ToLower(e.Get("XDG_CURRENT_DESKTOP")), ":"), "rin") || (comp == "" && e.Get("RIN_SOCKET") != "") {
-		comp = "rin"
-	}
 	if comp != "" && comp != "niri" {
 		return fmt.Errorf("currently edits Niri KDL only. Use %s native shortcuts or compositor Settings", comp)
 	}

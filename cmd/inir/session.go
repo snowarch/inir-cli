@@ -78,12 +78,6 @@ func runSession(args []string) (int, bool) {
 			_ = cmd.Start()
 		}
 	}
-	// Rin is on standby; keep its existing adapter until that compositor resumes.
-	if e.Get("RIN_SOCKET") != "" {
-		cmd := exec.Command("bash", "-c", `source "$0" && compositor_rin_session_start "$1"`, filepath.Join(dir, "scripts/lib/compositor.sh"), filepath.Join(dir, "defaults/rin"))
-		cmd.Env = e.List()
-		_ = cmd.Start()
-	}
 	bin := shellExecBin(qs, run)
 	if err := syscall.Exec(bin, []string{bin, "-n", "-p", dir}, e.List()); err != nil {
 		fmt.Fprintln(os.Stderr, "iNiR:", err)

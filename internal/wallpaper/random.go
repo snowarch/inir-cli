@@ -427,14 +427,14 @@ func compositorName(getenv func(string) string) string {
 	desktop := strings.ToLower(getenv("XDG_CURRENT_DESKTOP"))
 	for _, token := range strings.Split(desktop, ":") {
 		switch token {
-		case "niri", "umbriel", "hyprland", "jay", "rin":
+		case "niri", "umbriel", "hyprland", "jay":
 			return token
 		}
 	}
 	if desktop != "" {
 		return ""
 	}
-	for _, pair := range [][2]string{{"RIN_SOCKET", "rin"}, {"UMBRIEL_SOCKET", "umbriel"}, {"NIRI_SOCKET", "niri"}, {"HYPRLAND_INSTANCE_SIGNATURE", "hyprland"}} {
+	for _, pair := range [][2]string{{"UMBRIEL_SOCKET", "umbriel"}, {"NIRI_SOCKET", "niri"}, {"HYPRLAND_INSTANCE_SIGNATURE", "hyprland"}} {
 		if getenv(pair[0]) != "" {
 			return pair[1]
 		}
@@ -453,11 +453,6 @@ func focusedOutput(ctx context.Context, env *doctor.Env, compositor string) stri
 		data, err = commandJSON(ctx, env, "umbriel", "outputs", "--json")
 	case "hyprland":
 		data, err = commandJSON(ctx, env, "hyprctl", "monitors", "-j")
-	case "rin":
-		data, err = commandJSON(ctx, env, "rin", "msg", "outputs")
-		if err == nil {
-			data = objectField(data, "ok")
-		}
 	case "jay":
 		data, err = commandJSON(ctx, env, "jay", "--json", "randr", "show")
 		if err != nil {
@@ -504,11 +499,6 @@ func workspaceRange(ctx context.Context, env *doctor.Env, compositor, output str
 	case "hyprland":
 		data, err = commandJSON(ctx, env, "hyprctl", "workspaces", "-j")
 		key, field = "monitor", "id"
-	case "rin":
-		data, err = commandJSON(ctx, env, "rin", "msg", "workspaces")
-		if err == nil {
-			data = objectField(data, "ok")
-		}
 	case "jay":
 		data, err = commandJSON(ctx, env, "jay", "--json", "tree", "query", "-r", "root")
 		if err != nil {
@@ -557,7 +547,7 @@ func commandJSON(ctx context.Context, env *doctor.Env, name string, args ...stri
 
 func compositorCommandEnv(env *doctor.Env) []string {
 	result := os.Environ()
-	for _, key := range []string{"WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "RIN_SOCKET"} {
+	for _, key := range []string{"WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
 		if value := envValue(env, key); value != "" {
 			result = withEnv(result, key, value)
 		}

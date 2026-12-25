@@ -125,8 +125,8 @@ func runCloseWindow(args []string) int {
 	switch compositor {
 	case "niri":
 		bin, argv = "niri", closeNiriArgs(win)
-	case "umbriel", "rin":
-		bin, argv = compositor, []string{"msg", "window-close"}
+	case "umbriel":
+		bin, argv = "umbriel", []string{"msg", "window-close"}
 	case "hyprland":
 		bin, argv = "hyprctl", []string{"dispatch", "killactive"}
 	default:

@@ -154,7 +154,7 @@ func sameDisplay(e session.Env, sd *session.Systemd) bool {
 func serviceWanted(props map[string]string) bool {
 	for _, unit := range strings.Fields(props["WantedBy"]) {
 		switch unit {
-		case "niri.service", "umbriel.service", "rin-session.target", "hyprland-session.target":
+		case "niri.service", "umbriel.service", "hyprland-session.target":
 			return true
 		}
 	}

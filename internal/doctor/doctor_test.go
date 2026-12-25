@@ -685,7 +685,7 @@ func TestUnresolvedFixableReportFailsInBothModes(t *testing.T) {
 }
 
 func TestSupportedCompositorUnitsInstalledGeneration(t *testing.T) {
-	candidates := []string{"niri.service", "umbriel.service", "rin-session.target", "hyprland-session.target"}
+	candidates := []string{"niri.service", "umbriel.service", "hyprland-session.target"}
 	old := "[Unit]\nPartOf=niri.service umbriel.service\nAfter=niri.service umbriel.service\n[Service]\n# After=hyprland-session.target\n"
 	got := supportedCompositorUnits(candidates, old)
 	if strings.Join(got, " ") != "niri.service umbriel.service" {

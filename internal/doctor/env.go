@@ -88,7 +88,7 @@ func (e *Env) processCompositorEnv() session.Env {
 
 func (e *Env) compositorEnvFrom(get func(string) string) session.Env {
 	env := session.NewEnv(os.Environ())
-	for _, key := range []string{"WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "RIN_SOCKET"} {
+	for _, key := range []string{"WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "NIRI_SOCKET", "UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"} {
 		env[key] = get(key)
 	}
 	env["XDG_RUNTIME_DIR"] = e.RuntimeHome

@@ -121,9 +121,6 @@ func TestNiriSessionRepairGuards(t *testing.T) {
 		{"hyprland", func(t *testing.T, dir string, raw session.Env) {
 			raw["XDG_CURRENT_DESKTOP"], raw["HYPRLAND_INSTANCE_SIGNATURE"] = "Hyprland", "test"
 		}, StatusPass},
-		{"rin", func(t *testing.T, dir string, raw session.Env) {
-			raw["RIN_SOCKET"] = filepath.Join(dir, "rin.sock")
-		}, StatusFail},
 		{"ambiguous", func(t *testing.T, dir string, raw session.Env) {
 			listenTestSocket(t, filepath.Join(dir, "wayland-2"))
 			listenTestSocket(t, filepath.Join(dir, "niri.wayland-2.123.sock"))

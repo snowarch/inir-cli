@@ -43,7 +43,7 @@ func TestTurnstileHandoff(t *testing.T) {
 	e["WAYLAND_DISPLAY"] = "probe"
 	e["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + run + "/bus"
 	e["NIRI_SOCKET"] = filepath.Join(run, "niri.sock")
-	e.Unset("UMBRIEL_SOCKET", "RIN_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
+	e.Unset("UMBRIEL_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE")
 	service := filepath.Join(e["XDG_CONFIG_HOME"], "service/inir")
 	if err := os.MkdirAll(service, 0700); err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestTurnstileHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"WAYLAND_DISPLAY=probe\n", "UMBRIEL_SOCKET=\n", "RIN_SOCKET=\n", "HYPRLAND_INSTANCE_SIGNATURE=\n"} {
+	for _, want := range []string{"WAYLAND_DISPLAY=probe\n", "UMBRIEL_SOCKET=\n", "HYPRLAND_INSTANCE_SIGNATURE=\n"} {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("missing %q", want)
 		}

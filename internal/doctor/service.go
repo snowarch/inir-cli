@@ -309,9 +309,6 @@ func compositorUnits(confDir, configHome, unitContent string) []string {
 	if choice := CompositorChoice(confDir); choice == "niri" || choice == "jay" || choice == "hyprland" {
 		units = units[:1]
 	}
-	if _, code := run(5*time.Second, "systemctl", "--user", "cat", "rin-session.target"); code == 0 {
-		units = append(units, "rin-session.target")
-	}
 	if HyprlandWanted(confDir, configHome) {
 		units = append(units, "hyprland-session.target")
 	}
