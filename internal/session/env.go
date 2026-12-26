@@ -81,6 +81,7 @@ func Prepare(e Env, qs, configDir, cli, launcher string, sd *Systemd) {
 		sessionEnvironment(e, sd)
 	}
 	gpuPolicy(e)
+	videoDecoders(e)
 	e["INIR_CLI"] = cli
 	if l := filepath.Join(configDir, "scripts", "inir"); executable(l) {
 		launcher = l
@@ -247,6 +248,35 @@ func gpuPolicy(e Env) {
 	if len(set) > 0 {
 		e["INIR_SHELL_GPU_POLICY_VARS"] = strings.Join(set, " ")
 	}
+}
+
+// videoDecoders names the kinds of decoder Qt's FFmpeg may use, in Qt's own order. Unnamed, the first video opens one of
+// every kind to see which work, on the thread that draws the shell: up to seconds with the GPU busy (qs-rs#5). Named, it
+// opens the first that fits. The shell encodes nothing, so its encoders are the same list and are never opened.
+func videoDecoders(e Env) {
+	kinds := "vaapi,vdpau,vulkan"
+	if _, err := os.Stat(root + "/proc/driver/nvidia/version"); err == nil && hasLibrary("libnvcuvid.so") {
+		kinds = "cuda," + kinds // libavcodec crashes on CUDA without NVIDIA's decoder library (QTBUG-122199)
+	}
+	set := strings.Fields(e["INIR_SHELL_GPU_POLICY_VARS"])
+	for _, name := range []string{"QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"} {
+		if !e.Has(name) {
+			e[name] = kinds
+			set = append(set, name)
+		}
+	}
+	if len(set) > 0 {
+		e["INIR_SHELL_GPU_POLICY_VARS"] = strings.Join(set, " ")
+	}
+}
+
+func hasLibrary(name string) bool {
+	for _, dir := range []string{"/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/run/opengl-driver/lib", "/usr/lib64/nvidia"} {
+		if _, err := os.Stat(filepath.Join(root+dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 var niriInclude = regexp.MustCompile(`(?m)^[[:space:]]*include[[:space:]]+"config\.d/40-environment\.kdl"[[:space:]]*(//.*)?$`)

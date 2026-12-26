@@ -160,6 +160,31 @@ func TestGPUPolicyPinsTheIGPU(t *testing.T) {
 	}
 }
 
+func TestVideoDecodersAreNamed(t *testing.T) {
+	root = t.TempDir()
+	defer func() { root = "" }()
+	const decoding, encoding = "QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"
+	e := Env{decoding: "vaapi", "INIR_SHELL_GPU_POLICY_VARS": "VDPAU_DRIVER"}
+	videoDecoders(e)
+	if e[decoding] != "vaapi" || e[encoding] != "vaapi,vdpau,vulkan" || e["INIR_SHELL_GPU_POLICY_VARS"] != "VDPAU_DRIVER "+encoding {
+		t.Fatalf("%v", e)
+	}
+	for _, file := range []string{"proc/driver/nvidia/version", "usr/lib/libnvcuvid.so"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, file)), 0o755)
+		e = Env{}
+		videoDecoders(e)
+		if strings.Contains(e[decoding], "cuda") {
+			t.Fatal("CUDA offered without the driver and its decoder library")
+		}
+		os.WriteFile(filepath.Join(root, file), nil, 0o644)
+	}
+	e = Env{}
+	videoDecoders(e)
+	if e[decoding] != "cuda,vaapi,vdpau,vulkan" {
+		t.Fatalf("%v", e)
+	}
+}
+
 func TestCleanupKillsOnlyTheServicesOwn(t *testing.T) {
 	proc := t.TempDir()
 	add := func(pid int, comm, cmd, cgroup string, ppid int) {
