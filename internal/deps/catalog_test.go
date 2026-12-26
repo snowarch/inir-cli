@@ -66,3 +66,11 @@ func TestCatalogInstalledAndSearch(t *testing.T) {
 		t.Fatalf("literal query: %v %v", got, err)
 	}
 }
+
+func TestCatalogSearchPutsTheNameFirst(t *testing.T) {
+	lines := nearestFirst("aur/dot-git 1 (+5 0.00)\n    Based on foo\naur/foo 9 (+1 0.00)\n    Another\ncore/foo-tools 2\n    Tools\nfast/foo 1 [installed]\n    It\nextra/foo 1\n    It\n", "Foo", 4)
+	want := []string{"fast/foo 1 [installed]", "    It", "core/foo-tools 2", "    Tools"}
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("%q", lines)
+	}
+}

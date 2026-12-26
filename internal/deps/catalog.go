@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -95,6 +96,59 @@ func CatalogInstalled(sys System, manager string, flatpak bool, out io.Writer) e
 	return nil
 }
 
+// nearestFirst orders what pacman or its helper found by how well the name answers the query, the repositories before the
+// AUR, once per name, so that a limit never drops the package that was asked for.
+func nearestFirst(text, query string, limit int) []string {
+	type found struct {
+		name  string
+		lines []string
+		rank  int
+	}
+	want := strings.ToLower(strings.TrimSpace(query))
+	var all []found
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if len(all) > 0 {
+				all[len(all)-1].lines = append(all[len(all)-1].lines, line)
+			}
+			continue
+		}
+		repo, rest, _ := strings.Cut(line, "/")
+		name, _, _ := strings.Cut(rest, " ")
+		rank := 6
+		switch lower := strings.ToLower(name); {
+		case lower == want:
+			rank = 0
+		case strings.HasPrefix(lower, want):
+			rank = 2
+		case strings.Contains(lower, want):
+			rank = 4
+		}
+		if repo == "aur" {
+			rank++
+		}
+		all = append(all, found{name, []string{line}, rank})
+	}
+	sort.SliceStable(all, func(a, b int) bool { return all[a].rank < all[b].rank })
+	// Repositories that carry the same package are listed in the order pacman takes them.
+	seen := map[string]bool{}
+	lines := []string{}
+	for _, item := range all {
+		if seen[item.name] {
+			continue
+		}
+		seen[item.name] = true
+		if len(lines)+len(item.lines) > limit {
+			break
+		}
+		lines = append(lines, item.lines...)
+	}
+	return lines
+}
+
 var xbpsSearchLine = regexp.MustCompile(`^\[([^]]+)\]\s+(\S+)\s*(.*)$`)
 
 // CatalogSearch keeps the shell's existing search protocol, including
@@ -119,11 +173,7 @@ func CatalogSearch(sys System, has func(string) bool, installed bool, query stri
 		if code != 0 && strings.TrimSpace(text) == "" {
 			return fmt.Errorf("%s search exit %d", cmd, code)
 		}
-		lines := strings.Split(text, "\n")
-		if len(lines) > limit {
-			lines = lines[:limit]
-		}
-		fmt.Fprintln(out, strings.Join(lines, "\n"))
+		fmt.Fprintln(out, strings.Join(nearestFirst(text, query, limit), "\n"))
 	case has("xbps-query"):
 		flag := "-Rs"
 		if installed {
