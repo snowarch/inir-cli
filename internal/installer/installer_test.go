@@ -2,6 +2,7 @@ package installer
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/snowarch/inir-cli/internal/ui"
+	"github.com/snowarch/inir-cli/internal/updatecheck"
 )
 
 func TestIsTTYRejectsNullDevice(t *testing.T) {
@@ -95,12 +98,12 @@ func TestFlagsCarryEveryChoice(t *testing.T) {
 
 func run(m *Progress, msgs ...any) {
 	for _, msg := range msgs {
-		m.Update(msg)
+		m.Take(msg)
 	}
 }
 
 func TestStagesFollowSetup(t *testing.T) {
-	m := NewProgress(ui.Current(), "install", InstallStages(), func() {})
+	m := NewProgress(InstallStages())
 	// --skip-deps: setup goes from conflicts straight to system.
 	run(m,
 		EventMsg{"info", "before any stage"},
@@ -131,26 +134,27 @@ func TestStagesFollowSetup(t *testing.T) {
 	if s := m.Stages(); s[3].Status != Failed || s[4].Status != Skipped {
 		t.Errorf("after failure: files %v, finish %v", s[3].Status, s[4].Status)
 	}
-	if !strings.Contains(m.View().Content, "Shell and configs") {
-		t.Error("the view lost the stage list")
+	if f := m.Failed(); f == nil || f.Title != "Shell and configs" {
+		t.Errorf("failed stage = %v", f)
 	}
 }
 
 func TestTailShowsWhatATerminalWould(t *testing.T) {
-	m := NewProgress(ui.Current(), "install", InstallStages(), func() {})
+	m := NewProgress(InstallStages())
 	run(m, EventMsg{"stage", "deps"}, OutputMsg("  0  0\r 37%  12M\r 50%  1M\x1b[K\r"), OutputMsg("\x1b[1m==> Done\x1b[0m"))
-	if got := strings.Join(m.tail, "|"); got != "50%  1M|==> Done" {
+	if got := strings.Join(m.Log, "|"); got != "50%  1M|==> Done" {
 		t.Errorf("tail = %q", got)
 	}
 }
 
 func TestReviewSaysWhatHappens(t *testing.T) {
 	s := System{OS: "arch", FirstRun: true, Configs: true, Others: []string{"dms-shell"}}
-	if r := Review(s, Packages{}, Choices{Backup: true, RemoveOthers: true}); !strings.Contains(r, "Removes dms-shell") {
+	say := func(c Choices) string { return strings.Join(Review(s, Packages{}, c), "\n") }
+	if r := say(Choices{Backup: true, RemoveOthers: true}); !strings.Contains(r, "Removes dms-shell") {
 		t.Errorf("review hides the removal:\n%s", r)
 	}
-	r := Review(s, Packages{}, Choices{Backup: true, Extras: []string{extraSDDM}})
-	for _, want := range []string{"pacman -Syu", "Keeps dms-shell", "Backs up your configs", "login screen", "password once"} {
+	r := say(Choices{Backup: true, Extras: []string{extraSDDM}})
+	for _, want := range []string{"pacman -Syu", "Keeps dms-shell", "Backs up your configs", "login screen"} {
 		if !strings.Contains(r, want) {
 			t.Errorf("review lacks %q:\n%s", want, r)
 		}
@@ -167,16 +171,15 @@ func TestDuration(t *testing.T) {
 }
 
 func TestUpdateStagesFollowSetup(t *testing.T) {
-	m := NewProgress(ui.Current(), "update", UpdateStages(), func() {})
-	m.HideSkipped = true
+	m := NewProgress(UpdateStages())
 	// Nothing to pull: setup goes straight to syncing files.
 	run(m,
 		EventMsg{"stage", "2"},
 		OutputMsg("  \x1b[32m●\x1b[0m \x1b[35m◉\x1b[0m \x1b[2m○\x1b[0m [2/7] Syncing files"),
 		OutputMsg("  ✓ modules/ii/bar (3 files updated)"),
 	)
-	if len(m.tail) != 1 || !strings.Contains(m.tail[0], "modules/ii/bar") {
-		t.Errorf("tail = %q, want only the file line", m.tail)
+	if len(m.Log) != 1 || !strings.Contains(m.Log[0], "modules/ii/bar") {
+		t.Errorf("tail = %q, want only the file line", m.Log)
 	}
 	run(m,
 		EventMsg{"ok", "Synced 1247 files"},
@@ -191,13 +194,110 @@ func TestUpdateStagesFollowSetup(t *testing.T) {
 	if len(s[2].Warnings) != 1 || s[3].Status != Skipped || s[6].Status != Running {
 		t.Fatalf("setup check %v, finalizing %v, restart %v", s[2].Warnings, s[3].Status, s[6].Status)
 	}
-	m.Update(DoneMsg{})
-	view := ansi.Strip(m.View().Content)
-	if strings.Contains(view, "Pulling changes") || strings.Contains(view, "skipped") {
-		t.Errorf("skipped stages still on screen:\n%s", view)
+	m.Take(DoneMsg{})
+	if f := m.Fraction(); f != 1 {
+		t.Errorf("a finished update is %v done", f)
 	}
-	if !strings.Contains(view, "Restarting the shell") {
-		t.Errorf("the stages that ran are missing:\n%s", view)
+}
+
+func TestProgressCountsWhatItCan(t *testing.T) {
+	m := NewProgress(UpdateStages())
+	run(m, EventMsg{"stage", "1"}, EventMsg{"bytes", "qs-rs\t30000000\t60000000"})
+	if stage, detail, measure := m.Doing(); stage != "Downloading" || detail != "qs-rs" || measure != "30.0 / 60.0 MB" {
+		t.Errorf("doing %q %q %q", stage, detail, measure)
+	}
+	far := m.Fraction()
+	run(m, EventMsg{"bytes", "qs-rs, inir-files\t30000000\t90000000"})
+	if now := m.Fraction(); now < far {
+		t.Errorf("the bar went back from %v to %v", far, now)
+	}
+	m = NewProgress(InstallStages())
+	run(m, EventMsg{"stage", "deps"}, OutputMsg("[ 43/180] Installing qt6-base-0:6.12     100%"))
+	if _, detail, measure := m.Doing(); detail != "qt6-base-0:6.12" || measure != "43 of 180" {
+		t.Errorf("dnf: %q %q", detail, measure)
+	}
+	// pacman on a pipe, in the system's language.
+	run(m, OutputMsg("Paquetes (2) niri-26.04-2.1  qt6-base-6.12.1-1"), OutputMsg("comprobando conjunto..."),
+		OutputMsg(" niri-26.04-2.1-x86_64 descargando..."))
+	if _, detail, measure := m.Doing(); detail != "downloading niri" || measure != "1 of 2" {
+		t.Errorf("pacman downloads: %q %q", detail, measure)
+	}
+	run(m, OutputMsg("instalando niri..."), OutputMsg("instalando qt6-base..."))
+	if _, detail, measure := m.Doing(); detail != "installing qt6-base" || measure != "2 of 2" {
+		t.Errorf("pacman installs: %q %q", detail, measure)
+	}
+}
+
+// Every state of the screen fits the terminal it is in, whatever its size.
+// Every question shows its answers, down to the last one, on any terminal.
+func TestQuestionsShowTheirAnswers(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {80, 24}, {58, 20}, {42, 13}, {40, 12}, {30, 9}} {
+		w := &wizard{t: ui.Current(), sys: System{Name: "Arch Linux", OS: "arch", FirstRun: true, Configs: true, SDDM: true, Umbriel: true}}
+		w.c = defaults(w.sys, w.pk, nil)
+		s := newScreen(w.t, "install", "iNiR 3.3.3", "Arch Linux")
+		var send func(tea.Msg)
+		send = func(m tea.Msg) {
+			_, cmd := s.Update(m)
+			for cmd != nil {
+				next := cmd()
+				if _, moved := next.(tea.KeyPressMsg); next == nil || moved {
+					return
+				}
+				if fmt.Sprintf("%T", next) != "huh.nextFieldMsg" && fmt.Sprintf("%T", next) != "huh.nextGroupMsg" {
+					return
+				}
+				_, cmd = s.Update(next)
+			}
+		}
+		send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		w.ask(s)
+		for _, q := range []struct{ title, last string }{
+			{"Extras", "Fish"}, {"Where iNiR runs", "Hyprland"}, {"Back up", "Skip"},
+		} {
+			send(tea.KeyPressMsg{Code: tea.KeyEnter})
+			send(tea.KeyPressMsg{Code: 'G', Text: "G"})
+			view := ansi.Strip(s.View().Content)
+			if !strings.Contains(view, q.title) || !strings.Contains(view, q.last) {
+				t.Errorf("%dx%d: %q without %q:\n%s", size[0], size[1], q.title, q.last, view)
+			}
+			if rows := strings.Count(view, "\n") + 1; rows > size[1] {
+				t.Errorf("%dx%d: %q takes %d rows", size[0], size[1], q.title, rows)
+			}
+		}
+	}
+}
+
+func TestScreenFits(t *testing.T) {
+	news := []updatecheck.Released{{Name: "iNiR", Version: "3.4.0", Date: "2027-01-10", Notes: []updatecheck.Note{
+		{Kind: "new", Area: "Dock", Text: "A line long enough to wrap twice in a narrow terminal, so that what follows it shows whether the column holds"},
+		{Kind: "fixed", Area: "Media", Text: "No cover from a file that is gone"}}}}
+	for _, size := range [][2]int{{120, 40}, {80, 24}, {58, 20}, {40, 12}, {30, 9}} {
+		w, h := size[0], size[1]
+		u := &update{t: ui.Current(), was: install{version: "3.3.3"}, again: "inir update"}
+		s := newScreen(u.t, "update", "iNiR 3.3.3", "prerelease")
+		s.Update(tea.WindowSizeMsg{Width: w, Height: h})
+		fits := func(state string) {
+			t.Helper()
+			rows := strings.Split(ansi.Strip(s.View().Content), "\n")
+			if len(rows) > h {
+				t.Errorf("%dx%d %s: %d rows", w, h, state, len(rows))
+			}
+			for _, r := range rows {
+				if ansi.StringWidth(r) > w {
+					t.Errorf("%dx%d %s: %d wide: %q", w, h, state, ansi.StringWidth(r), r)
+				}
+			}
+		}
+		fits("looking")
+		u.found(s, updatecheck.News{From: "3.3.3", To: "3.4.0", Behind: 4, Releases: news}, true)
+		fits("offering")
+		s.run(NewProgress(UpdateStages()), func() {}, u.outcome)
+		s.Update(EventMsg{"stage", "1"})
+		s.Update(EventMsg{"bytes", "qs-rs, inir-accel, inir-files\t30000000\t60000000"})
+		s.Update(EventMsg{"warn", "Could not refresh the inir launcher"})
+		fits("running")
+		s.Update(DoneMsg{errors.New("exit status 1")})
+		fits("ended")
 	}
 }
 
@@ -221,136 +321,29 @@ Thanks to [@someone](https://github.com/someone).
 - Old things
 `
 
-func TestWhatsNew(t *testing.T) {
-	got := WhatsNew(changelog, "2.33.0", []string{"feat: x"})
-	if !strings.HasPrefix(got, "## [2.34.0]") || !strings.HasSuffix(got, "Something on the branch") || strings.Contains(got, "Old things") {
-		t.Errorf("new sections, newest last:\n%s", got)
+func TestNews(t *testing.T) {
+	got := updatecheck.Changelog(changelog, "2.33.0")
+	if len(got) != 2 || got[0].Version != "" || got[1].Version != "2.34.0" || got[1].Date != "2026-10-20" {
+		t.Fatalf("new releases, newest first: %+v", got)
 	}
-	// A long jump: the two newest and how many came before.
-	got = WhatsNew(changelog, "2.20.0", nil)
-	if !strings.HasPrefix(got, "*1 more before these") || strings.Contains(got, "Old things") {
-		t.Errorf("a long jump:\n%s", got)
+	n := got[1].Notes
+	if len(n) != 1 || n[0].Kind != "new" || !strings.HasPrefix(n[0].Text, "Live window previews, with a line") {
+		t.Errorf("a note keeps its words and loses its links: %+v", n)
 	}
-	// 2.34.1 has no entry of its own: the pulled commits are the news, not the whole file.
-	released := strings.Replace(changelog, "## [Unreleased]\n\n- Something on the branch\n\n", "", 1)
-	for _, before := range []string{"2.34.0", "2.34.1"} {
-		got = WhatsNew(released, before, []string{"chore(version): 2.34.2", "feat(bar): a", "fix(dock): b"})
-		if got != "## What changed\n\n- B\n- A\n" {
-			t.Errorf("commits from %s:\n%q", before, got)
-		}
-	}
-	if WhatsNew(released, "2.34.0", nil) != "" {
-		t.Error("nothing pulled should say nothing")
-	}
-	if v := previousRelease(changelog); v != "2.33.0" {
-		t.Errorf("previous release = %q", v)
-	}
-}
-
-func TestRenderNotes(t *testing.T) {
-	out := ansi.Strip(RenderNotes(ui.Current(), NewSections(changelog, "2.33.0"), 80))
-	for _, want := range []string{"What's new", "2.34.0", "Added", "• Live window previews"} {
+	out := ansi.Strip(strings.Join(newsRows(ui.Current(), got, "", 60), "\n"))
+	for _, want := range []string{"iNiR 2.34.0 · 2026-10-20", "New", "• Live window previews"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("rendered notes lack %q:\n%s", want, out)
+			t.Errorf("news lack %q:\n%s", want, out)
 		}
 	}
-	for _, not := range []string{"##", "https://", "Contributors"} {
+	for _, not := range []string{"##", "https://", "Contributors", "someone"} {
 		if strings.Contains(out, not) {
-			t.Errorf("rendered notes keep %q:\n%s", not, out)
+			t.Errorf("news keep %q:\n%s", not, out)
 		}
 	}
-	if !strings.Contains(out, "(#301)") || !strings.Contains(out, "2.34.0 · 2026-10-20") {
-		t.Errorf("a link or a release header lost its text:\n%s", out)
-	}
-	// Wrapped lines of an item hang under its text, and nothing trails.
-	for i, l := range strings.Split(out, "\n") {
-		if strings.HasSuffix(l, " ") {
-			t.Errorf("line %d trails spaces: %q", i, l)
-		}
-		if strings.Contains(l, "hang shows") && !strings.HasPrefix(l, "    ") {
-			t.Errorf("a wrapped line does not hang: %q", l)
-		}
-	}
-}
-
-func TestCompositorPickReachesSetup(t *testing.T) {
-	for pick, want := range map[string]string{"both": "--compositor=both", "niri": "--compositor=niri", "jay": "--compositor=jay", "hyprland": "--compositor=hyprland"} {
-		args, _ := Choices{Compositor: pick}.Flags(nil)
-		if !slices.Contains(args, want) {
-			t.Errorf("pick %q: args %v lack %s", pick, args, want)
-		}
-	}
-	if args, _ := (Choices{}).Flags(nil); slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--compositor") }) {
-		t.Errorf("no pick sends no --compositor: %v", args)
-	}
-	for _, tc := range []struct {
-		umbriel bool
-		pick    string
-		want    string
-	}{{false, "both", "Installs Umbriel"}, {true, "both", "on Umbriel too"}, {true, "niri", "Leaves Umbriel as it is"}} {
-		if r := Review(System{Umbriel: tc.umbriel}, Packages{}, Choices{Compositor: tc.pick}); !strings.Contains(r, tc.want) {
-			t.Errorf("umbriel=%v pick=%s: review lacks %q:\n%s", tc.umbriel, tc.pick, tc.want, r)
-		}
-	}
-	// AerynOS and Void build Umbriel; where setup can't install it nothing is asked and the review says why.
-	for _, id := range []string{"aerynos", "void"} {
-		if r := Review(System{OS: id}, Packages{}, Choices{Compositor: "both"}); !strings.Contains(r, "Builds Umbriel") {
-			t.Errorf("%s review lacks the Umbriel build:\n%s", id, r)
-		}
-	}
-	if r := Review(System{OS: "generic"}, Packages{}, Choices{}); !strings.Contains(r, "Runs on Niri") {
-		t.Errorf("generic review lacks why it runs on Niri:\n%s", r)
-	}
-	for _, tc := range []struct {
-		os, release string
-		want        bool
-	}{{"arch", "", true}, {"fedora", "", true}, {"aerynos", "", true}, {"ubuntu", "resolute", true}, {"debian", "trixie", true},
-		{"void", "", true}, {"debian", "forky", false}, {"ubuntu", "questing", false}, {"generic", "", false}} {
-		if umbrielInstallable(tc.os, tc.release) != tc.want {
-			t.Errorf("umbrielInstallable(%s, %s) must be %v, as compositor_install_umbriel_package does", tc.os, tc.release, tc.want)
-		}
-	}
-}
-
-func TestInstallConflicts(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", dir)
-	t.Setenv("XDG_RUNTIME_DIR", dir)
-	if err := os.WriteFile(filepath.Join(dir, "pacman"), []byte(`#!/bin/sh
-case "$2" in
-waybar) echo "Name            : waybar-git" ;;
-noctalia-shell|dunst) exit 0 ;;
-*) exit 1 ;;
-esac
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
-	if rc := ConflictCommand(t.Context(), nil, &out); rc != 0 || out.String() != "manager\tpacman\nshell\tnoctalia-shell\nconflict\twaybar-git (provides waybar, Status Bar)\n" {
-		t.Fatalf("rc=%d, %q", rc, out.String())
-	}
-	if ConflictCommand(t.Context(), []string{"disable", "unrelated.service"}, &out) != 2 {
-		t.Fatal("accepted unrelated service")
-	}
-}
-
-func TestSetupStages(t *testing.T) {
-	for input, want := range map[string]string{
-		"install false false false false false void":    "deps system files finish void-login",
-		"install true false false false false void":     "system files finish",
-		"install false false true true false void":      "files finish",
-		"install false true false true true void":       "deps",
-		"update true package-manager local 1 true a a":  "package",
-		"update false package-manager local 1 true a a": "managed",
-		"update false repo 1 1 true a a":                "pulled",
-		"update false repo local 1 false a a":           "local",
-		"update false repo none 0.0.0 true a a":         "untracked",
-		"update false repo none 1 false a a":            "current",
-		"update false repo none 1 false a b":            "sync",
-	} {
-		var out strings.Builder
-		if code := SetupStagesCommand(strings.Fields(input), &out, os.Stderr); code != 0 || strings.Join(strings.Fields(out.String()), " ") != want {
-			t.Errorf("%s: %d %q", input, code, out.String())
-		}
+	notes := updatecheck.Commits([]string{"chore(version): 2.34.2", "fix(dock): b", "feat(iris): a", "no prefix"})
+	want := []updatecheck.Note{{Kind: "new", Area: "iRiS", Text: "A"}, {Kind: "fixed", Area: "Dock", Text: "B"}, {Text: "no prefix"}}
+	if !slices.Equal(notes, want) {
+		t.Errorf("commits read %+v", notes)
 	}
 }

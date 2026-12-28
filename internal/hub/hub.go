@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -893,14 +894,49 @@ func find(id string, items []Item) (Item, error) {
 }
 
 // Updates counts what can be updated now.
-func Updates(items []Item) int {
-	n := 0
+func Updates(items []Item) int { return len(updatable(items)) }
+
+func updatable(items []Item) (out []Item) {
 	for _, item := range items {
 		if item["update"] == true && item["compatible"] == true && item["conflict"] != true && str(item, "blocked") == "" {
-			n++
+			out = append(out, item)
 		}
 	}
-	return n
+	return out
+}
+
+// Release is a new version of something installed and what its author says it brings, newest first.
+type Release struct {
+	Name, Version string
+	Notes         []string
+}
+
+// Releases is what an update would bring from the hub, families first. An item that asks for more than it did
+// waits for the person's yes in Settings, so it is not one of them.
+func (e *Env) Releases(maxAge time.Duration) []Release {
+	items, _ := e.Catalogue(maxAge)
+	ready := slices.DeleteFunc(updatable(e.Annotate(items)), func(item Item) bool { return item["reachReview"] != nil })
+	slices.SortStableFunc(ready, func(a, b Item) int {
+		rank := func(item Item) int {
+			if str(item, "kind") == "family" {
+				return 0
+			}
+			return 1
+		}
+		return rank(a) - rank(b)
+	})
+	var out []Release
+	for _, item := range ready {
+		r := Release{Name: str(item, "name"), Version: str(item, "version")}
+		news, _ := item["news"].([]any)
+		for _, n := range news {
+			if m, ok := n.(map[string]any); ok {
+				r.Notes = append(r.Notes, strs(m, "notes")...)
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 func unpack(data []byte, dest string, kind Kind) error {
@@ -1379,6 +1415,14 @@ func (e *Env) FetchPrepared(ids []string, version string) ([]Result, string, err
 	if err != nil {
 		return nil, "", err
 	}
+	// All at once into the cache; the loop below reads each from there and is the one that reports.
+	var wg sync.WaitGroup
+	for _, item := range plan {
+		if kind, _ := KindOf(str(item, "kind")); item["retainedDigest"] == nil {
+			wg.Go(func() { _, _ = e.download(item, kind) })
+		}
+	}
+	wg.Wait()
 	var results []Result
 	for _, item := range plan {
 		id := str(item, "id")

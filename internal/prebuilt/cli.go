@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/snowarch/inir-cli/internal/buildinfo"
+	"github.com/snowarch/inir-cli/internal/events"
 )
 
 var versionNumber = regexp.MustCompile("^[0-9]+[.][0-9]+[.][0-9]+$")
@@ -94,6 +95,7 @@ func InstallCLI(ctx context.Context, pinsFile, dest, releases string) error {
 	if err != nil {
 		return err
 	}
+	ctx = context.WithValue(events.WithMeter(ctx), partKey{}, "the inir command")
 	_, err = InstallFile(ctx, FileOptions{URL: raw, SHA256: want, Target: target, Member: "inir", Mode: 0755,
 		Marker: filepath.Join(dest, ".inir-cli"), Identity: pins.CLI.Version + ":" + want, ReplaceLink: true, AllowUnmarked: true,
 		Verify: func(candidate string) error {

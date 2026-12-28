@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,11 +11,13 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 
 	"github.com/snowarch/inir-cli/internal/doctor"
 	"github.com/snowarch/inir-cli/internal/ui"
+	"github.com/snowarch/inir-cli/internal/updatecheck"
 )
 
 type channel struct {
@@ -113,7 +116,18 @@ func Channel(args []string) int {
 	keepCLI(was.repo)
 	code, again := 0, "inir channel "+to.name
 	if asks {
-		code = apply(t, was, nil, false, again)
+		u := &update{t: t, was: was, again: again}
+		if accessible() {
+			code = u.plain(false)
+		} else {
+			s := u.screen()
+			s.first = func() tea.Msg {
+				// The branch is switched already: what it brings is from the commit that ran to the one checked out.
+				n := updatecheck.News{From: was.version, To: Version(was.repo), Releases: updatecheck.Between(context.Background(), was.repo, was.commit, "HEAD", was.version)}
+				return func(s *screen) tea.Cmd { return u.found(s, n, false) }
+			}
+			code = u.show(s)
+		}
 	} else {
 		setup := exec.Command(filepath.Join(was.repo, "setup"), "-y", "update")
 		setup.Env = append(os.Environ(), "INIR_CLI_DELEGATED=1")

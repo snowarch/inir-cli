@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/snowarch/inir-cli/internal/events"
 )
 
 type Selection struct {
@@ -233,11 +237,30 @@ func Fetch(ctx context.Context, o Options) error {
 	if err := recoverLinks(home); err != nil {
 		return err
 	}
-	for _, part := range parts {
-		if err := samePins(o.Pins, pinBytes); err != nil {
-			return err
-		}
+	// Each part has its own folder, so they come at once; an add-on goes over its parent, after it.
+	ctx = events.WithMeter(ctx)
+	if o.Out != nil {
+		o.Out = &sharedWriter{w: o.Out}
+	}
+	var wg sync.WaitGroup
+	staged := make([]error, len(parts))
+	for i, part := range parts {
 		if part.With != "" {
+			continue
+		}
+		wg.Go(func() {
+			staged[i] = stageBundle(context.WithValue(ctx, partKey{}, part.Name), o, pins, pinBytes, home, part)
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(staged...); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if part.With != "" {
+			if err := samePins(o.Pins, pinBytes); err != nil {
+				return err
+			}
 			prepared := o
 			prepared.Preparing = true
 			if _, err := InstallAddon(ctx, prepared, part.Name); err != nil {
@@ -249,13 +272,21 @@ func Fetch(ctx context.Context, o Options) error {
 				}
 				return err
 			}
-			continue
-		}
-		if err := stageBundle(ctx, o, pins, pinBytes, home, part); err != nil {
-			return err
 		}
 	}
 	return samePins(o.Pins, pinBytes)
+}
+
+// sharedWriter lets the parts that come at once say so on the same output.
+type sharedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *sharedWriter) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(b)
 }
 
 type stagedBundle struct {

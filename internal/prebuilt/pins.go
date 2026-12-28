@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/snowarch/inir-cli/internal/events"
 	"github.com/snowarch/inir-cli/internal/netdown"
 )
 
@@ -128,7 +130,13 @@ func openURL(ctx context.Context, raw string) (io.ReadCloser, bool, error) {
 		}
 		return nil, resp.StatusCode >= 500 || resp.StatusCode == 429, errors.New(message)
 	}
-	return resp.Body, true, nil
+	return sizedBody{resp.Body, resp.ContentLength}, true, nil
+}
+
+// sizedBody is an answer whose server said how long it is, for whoever shows progress.
+type sizedBody struct {
+	io.ReadCloser
+	size int64
 }
 
 func (o Options) addonURL(ctx context.Context, pins Manifest, name string, part, parent Part) (string, error) {
@@ -180,9 +188,14 @@ func download(ctx context.Context, root *os.Root, raw, target, want string) erro
 		body, retry, err := openURL(ctx, raw)
 		sum := sha256.New()
 		if err == nil {
-			var count int64
-			count, err = io.Copy(io.MultiWriter(f, sum), io.LimitReader(contextReader{ctx, body}, 1024*1024*1024+1))
+			var count, size int64
+			if s, ok := body.(sizedBody); ok {
+				size = s.size
+			}
+			meter, end := events.Download(ctx, partName(ctx, raw), size)
+			count, err = io.Copy(io.MultiWriter(f, sum, meter), io.LimitReader(contextReader{ctx, body}, 1024*1024*1024+1))
 			body.Close()
+			end(err == nil)
 			if count > 1024*1024*1024 {
 				err, retry = fmt.Errorf("runtime archive is too large"), false
 			}
@@ -207,6 +220,16 @@ func download(ctx context.Context, root *os.Root, raw, target, want string) erro
 		}
 	}
 	return fmt.Errorf("%w: %w", ErrDownload, last)
+}
+
+type partKey struct{}
+
+// partName is how a download is called on screen: the part it is, or its file.
+func partName(ctx context.Context, raw string) string {
+	if name, ok := ctx.Value(partKey{}).(string); ok {
+		return name
+	}
+	return path.Base(raw)
 }
 
 func samePins(path string, before []byte) error {

@@ -136,7 +136,7 @@ type menu struct {
 
 func newMenu(t ui.Theme, all []entry, query string) *menu {
 	in := textinput.New()
-	in.Prompt = "❯ "
+	in.Prompt = ui.G.Prompt + " "
 	in.Placeholder = "type what you want to do"
 	styles := in.Styles()
 	styles.Focused.Prompt = lipgloss.NewStyle().Foreground(t.Accent).Bold(true)
@@ -224,11 +224,11 @@ func (m *menu) View() tea.View {
 		}
 		mark, title, desc := "  ", text, faint
 		if i == m.at {
-			mark, title, desc, row = accent.Render("▸ "), accent, text, len(list)
+			mark, title, desc, row = accent.Render(ui.G.Here+" "), accent, text, len(list)
 		}
-		name := ansi.Truncate(e.title(), column, "…")
+		name := ansi.Truncate(e.title(), column, ui.G.Etc)
 		name += strings.Repeat(" ", column-ansi.StringWidth(name))
-		list = append(list, "  "+mark+title.Render(name)+"  "+desc.Render(ansi.Truncate(e.desc, max(m.width-column-8, 8), "…")))
+		list = append(list, "  "+mark+title.Render(name)+"  "+desc.Render(ansi.Truncate(e.desc, max(m.width-column-8, 8), ui.G.Etc)))
 	}
 	if len(list) == 0 {
 		list = []string{"    " + muted.Render("Nothing here does that. Try another word.")}
@@ -245,10 +245,10 @@ func (m *menu) View() tea.View {
 		if e.needs {
 			enter = "enter how to use it"
 		}
-		more = ansi.Truncate(ansi.Wrap("inir "+e.title()+": "+e.desc, max(m.width-8, 8), " "), max(m.width-8, 8)*2, "…")
+		more = ansi.Truncate(ansi.Wrap("inir "+e.title()+": "+e.desc, max(m.width-8, 8), " "), max(m.width-8, 8)*2, ui.G.Etc)
 	}
 	b.WriteString("\n\n" + lipgloss.NewStyle().Foreground(m.t.Muted).MarginLeft(4).Height(2).MaxHeight(2).Render(more))
-	b.WriteString("\n    " + faint.Render(ansi.Truncate("↑↓ move · "+enter+" · tab more about it · esc leave", max(m.width-6, 8), "…")))
+	b.WriteString("\n    " + faint.Render(ansi.Truncate("↑↓ move · "+enter+" · tab more about it · esc leave", max(m.width-6, 8), ui.G.Etc)))
 	v := tea.NewView(b.String())
 	v.AltScreen = true
 	return v

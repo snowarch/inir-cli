@@ -3,102 +3,68 @@ package installer
 import (
 	"fmt"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/progress"
-	"charm.land/bubbles/v2/spinner"
-	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-
-	"github.com/snowarch/inir-cli/internal/ui"
 )
 
-// Progress is the live view of a running install or update.
+// Progress follows a running setup from what it says: where it is, what it is
+// doing now and how much of the whole is done.
 type Progress struct {
-	t       ui.Theme
-	job     string // "install", "update": what Ctrl+C would stop
 	stages  []*Stage
-	cur     int // the running stage, -1 before the first
-	tail    []string
+	cur     int      // the running stage, -1 before the first
+	Log     []string // what setup printed, the newest last
 	start   time.Time
-	spin    spinner.Model
-	bar     progress.Model
-	width   int
-	stop    func()
-	stopAsk bool // Ctrl+C once: asked to confirm
-	Err     error
-	Stopped bool
-	Elapsed time.Duration
-	Reboot  []string // why the machine needs a restart before iNiR is all there
-	// HideSkipped leaves out the stages setup never reached: an update that
-	// found nothing to pull skips most of them, and saying so seven times is noise.
-	HideSkipped bool
+	most    float64 // the furthest it got: a bar never goes back
+	detail  string  // what the running stage is on, when it counts
+	measure string  // and how far along: "12.4 / 38.1 MB", "43 of 180"
+	real    float64 // the running stage's own count, 0 when it has none
+	// what pacman said it brings, how many it has downloaded and installed
+	packages map[string]bool
+	got, put int
+	Err      error
+	Stopped  bool
+	Ended    bool
+	Elapsed  time.Duration
+	Reboot   []string // why the machine needs a restart before iNiR is all there
 }
 
-func NewProgress(t ui.Theme, job string, stages []*Stage, stop func()) *Progress {
-	width := min(ui.Width(), 92)
-	return &Progress{
-		t:      t,
-		job:    job,
-		stages: stages,
-		cur:    -1,
-		start:  time.Now(),
-		spin:   spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(lipgloss.NewStyle().Foreground(t.Accent))),
-		bar: progress.New(progress.WithColors(t.Accent, t.Success), progress.WithoutPercentage(),
-			progress.WithWidth(width-30), progress.WithFillCharacters('━', '─')),
-		width: width,
-		stop:  stop,
-	}
+func NewProgress(stages []*Stage) *Progress {
+	return &Progress{stages: stages, cur: -1, start: time.Now()}
 }
 
 func (m *Progress) Stages() []*Stage { return m.stages }
 
-func (m *Progress) Init() tea.Cmd { return m.spin.Tick }
-
-func (m *Progress) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
-		if msg.String() == "ctrl+c" {
-			if m.stopAsk {
-				m.Stopped = true
-				go m.stop()
-				return m, nil
-			}
-			m.stopAsk = true
-		} else {
-			m.stopAsk = false
+// Failed is the stage that did not make it, nil when none did.
+func (m *Progress) Failed() *Stage {
+	for _, s := range m.stages {
+		if s.Status == Failed {
+			return s
 		}
-	case tea.WindowSizeMsg:
-		m.width = min(msg.Width, 92)
-		m.bar.SetWidth(m.width - 30)
-	case spinner.TickMsg:
-		var cmd tea.Cmd
-		m.spin, cmd = m.spin.Update(msg)
-		return m, cmd
+	}
+	return nil
+}
+
+// Warnings is everything setup warned about, in order.
+func (m *Progress) Warnings() (out []string) {
+	for _, s := range m.stages {
+		out = append(out, s.Warnings...)
+	}
+	return out
+}
+
+// Take follows one message from the running setup.
+func (m *Progress) Take(msg any) {
+	switch msg := msg.(type) {
 	case EventMsg:
 		m.event(msg)
 	case OutputMsg:
-		line := string(msg)
-		if i := strings.LastIndexByte(strings.TrimRight(line, "\r"), '\r'); i >= 0 {
-			line = line[i+1:] // a progress meter redrawing itself: what a terminal would show last
-		}
-		line = strings.TrimSpace(strings.Map(func(r rune) rune {
-			if r < ' ' {
-				return -1
-			}
-			return r
-		}, ansi.Strip(line)))
-		// setup's own step header ("● ◉ ○ 2/7 Syncing files") says what the list already does.
-		if line != "" && !strings.ContainsAny(line[:min(len(line), 4)], "●◉○") {
-			m.tail = append(m.tail, line)
-			if len(m.tail) > 3 {
-				m.tail = m.tail[len(m.tail)-3:]
-			}
-		}
+		m.output(string(msg))
 	case DoneMsg:
-		m.Err = msg.Err
+		m.Err, m.Ended = msg.Err, true
 		m.Elapsed = time.Since(m.start)
 		now := time.Now()
 		for i, s := range m.stages {
@@ -111,19 +77,62 @@ func (m *Progress) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				s.Status = Skipped
 			}
 		}
-		m.tail = nil
-		return m, tea.Quit
 	}
-	return m, nil
+}
+
+var (
+	// dnf numbers what it installs: "[43/180] Installing qt6-base".
+	counted = regexp.MustCompile(`^\[\s*(\d+)/\s*(\d+)\] ((?:re)?installing|upgrading) (\S+)`)
+	// pacman lists it all first, "Packages (180) qt6-base-6.12.1-1 …", then names each one twice, in the
+	// system's language: "qt6-base-6.12.1-1-x86_64 downloading...", "installing qt6-base...".
+	pacmanList = regexp.MustCompile(`^\S+ \((\d+)\) +(\S+-[^-\s]+-[^-\s]+(?: .*)?)$`)
+	pacmanGets = regexp.MustCompile(`^(\S+)-[^-\s]+-[^-\s]+-(?:x86_64|aarch64|any) \S+\.\.\.$`)
+	pacmanPuts = regexp.MustCompile(`^\S+ (\S+)\.\.\.$`)
+	release    = regexp.MustCompile(`-[^-]+-[^-]+$`)
+)
+
+func (m *Progress) output(line string) {
+	if i := strings.LastIndexByte(strings.TrimRight(line, "\r"), '\r'); i >= 0 {
+		line = line[i+1:] // a progress meter redrawing itself: what a terminal would show last
+	}
+	line = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < ' ' {
+			return -1
+		}
+		return r
+	}, ansi.Strip(line)))
+	// setup's own step header ("● ◉ ○ 2/7 Syncing files") says what the stages already do.
+	if line == "" || strings.ContainsAny(line[:min(len(line), 4)], "●◉○") {
+		return
+	}
+	if m.Log = append(m.Log, line); len(m.Log) > 2000 {
+		m.Log = m.Log[len(m.Log)-1500:]
+	}
+	count := func(name string, n *int) {
+		*n++
+		m.detail, m.measure = name, fmt.Sprintf("%d of %d", *n, len(m.packages))
+	}
+	if c := counted.FindStringSubmatch(strings.ToLower(line)); c != nil {
+		m.detail, m.measure = strings.TrimRight(c[4], ".…"), c[1]+" of "+c[2]
+	} else if c := pacmanList.FindStringSubmatch(line); c != nil {
+		m.packages, m.got, m.put = map[string]bool{}, 0, 0
+		for _, p := range strings.Fields(c[2]) {
+			m.packages[release.ReplaceAllString(p, "")] = true
+		}
+	} else if c := pacmanGets.FindStringSubmatch(line); c != nil && m.packages[c[1]] {
+		count("downloading "+c[1], &m.got)
+	} else if c := pacmanPuts.FindStringSubmatch(line); c != nil && m.packages[c[1]] {
+		count("installing "+c[1], &m.put)
+	}
 }
 
 func (m *Progress) event(e EventMsg) {
 	now := time.Now()
-	if e.Kind == "reboot" {
+	switch e.Kind {
+	case "reboot":
 		m.Reboot = append(m.Reboot, e.Text)
 		return
-	}
-	if e.Kind == "stage" {
+	case "stage":
 		for i, s := range m.stages {
 			if s.Key != e.Text {
 				continue
@@ -138,7 +147,7 @@ func (m *Progress) event(e EventMsg) {
 			}
 			m.cur = i
 			s.Status, s.Start = Running, now
-			m.tail = nil
+			m.detail, m.measure, m.real = "", "", 0
 			return
 		}
 		return
@@ -148,27 +157,63 @@ func (m *Progress) event(e EventMsg) {
 		m.stages[0].Status, m.stages[0].Start = Running, now
 	}
 	s := m.stages[m.cur]
-	s.Last = e.Text
+	if e.Kind == "bytes" {
+		f := strings.Split(e.Text, "\t")
+		if len(f) != 3 {
+			return
+		}
+		got, _ := strconv.ParseFloat(f[1], 64)
+		total, _ := strconv.ParseFloat(f[2], 64)
+		if total <= 0 || f[0] == "" {
+			m.detail, m.measure, m.real = "", "", 0
+			return
+		}
+		m.detail, m.measure, m.real = f[0], fmt.Sprintf("%.1f / %.1f MB", got/1e6, total/1e6), got/total
+		return
+	}
+	s.Last = strings.TrimRight(e.Text, ".…")
+	m.detail, m.measure, m.real = s.Last, "", 0
 	if e.Kind == "warn" || e.Kind == "error" {
 		s.Warnings = append(s.Warnings, e.Text)
 	}
 }
 
-// fraction of the whole install done: finished stages by their usual weight,
-// the running one easing toward its share as its usual time passes.
-func (m *Progress) fraction() float64 {
+// Doing is the running stage, what it is on and how far along that is.
+func (m *Progress) Doing() (stage, detail, measure string) {
+	if m.cur < 0 {
+		return "Starting", "", ""
+	}
+	return m.stages[m.cur].Title, m.detail, m.measure
+}
+
+// Fraction of the whole job done: finished stages by their usual weight, the
+// running one by its own count or, without one, easing toward its share as its
+// usual time passes.
+func (m *Progress) Fraction() float64 {
+	if m.Ended && m.Err == nil && !m.Stopped {
+		return 1
+	}
 	var total, done float64
 	for _, s := range m.stages {
 		w := s.Expected.Seconds()
-		total += w
 		switch s.Status {
 		case Done, Failed, Skipped:
 			done += w
 		case Running:
-			done += w * eased(time.Since(s.Start).Seconds()/w)
+			spent := time.Since(s.Start).Seconds()
+			share := eased(spent / w)
+			if m.real > 0 {
+				share = m.real
+			}
+			if m.real > 0.02 { // slower than usual: the stage weighs what it is taking
+				w = max(w, spent/m.real)
+			}
+			done += w * share
 		}
+		total += w
 	}
-	return done / total
+	m.most = max(m.most, min(done/total, 0.99))
+	return m.most
 }
 
 // eased is how much of a stage to show after x of its usual time: straight
@@ -178,59 +223,6 @@ func eased(x float64) float64 {
 		return x
 	}
 	return 0.9 + 0.1*(1-math.Exp(-(x-0.9)/0.3))
-}
-
-func (m *Progress) View() tea.View {
-	t := m.t
-	text := lipgloss.NewStyle().Foreground(t.Text)
-	muted := lipgloss.NewStyle().Foreground(t.Muted)
-	faint := lipgloss.NewStyle().Foreground(t.Faint)
-	var b strings.Builder
-	b.WriteString("\n")
-	for _, s := range m.stages {
-		var mark, title, clock string
-		switch s.Status {
-		case Waiting:
-			mark, title = faint.Render("○"), faint.Render(s.Title)
-		case Running:
-			mark, title = m.spin.View(), text.Bold(true).Render(s.Title)
-			clock = Duration(time.Since(s.Start))
-		case Done:
-			mark, title = lipgloss.NewStyle().Foreground(t.Success).Render("✓"), text.Render(s.Title)
-			clock = Duration(s.End.Sub(s.Start))
-			if len(s.Warnings) > 0 {
-				mark = lipgloss.NewStyle().Foreground(t.Warning).Render("!")
-			}
-		case Failed:
-			mark, title = lipgloss.NewStyle().Foreground(t.Error).Render("✗"), text.Render(s.Title)
-			clock = Duration(s.End.Sub(s.Start))
-		case Skipped:
-			if m.HideSkipped {
-				continue
-			}
-			mark, title = faint.Render("–"), faint.Render(s.Title+" (skipped)")
-		}
-		pad := max(m.width-8-lipgloss.Width(title)-lipgloss.Width(clock), 1)
-		b.WriteString("  " + mark + " " + title + strings.Repeat(" ", pad) + faint.Render(clock) + "\n")
-		if s.Status == Running {
-			if s.Last != "" {
-				b.WriteString("      " + muted.Render(ansi.Truncate(s.Last, m.width-8, "…")) + "\n")
-			}
-			for _, l := range m.tail {
-				b.WriteString("      " + faint.Render("│ "+ansi.Truncate(l, m.width-10, "…")) + "\n")
-			}
-		}
-	}
-	b.WriteString("\n  " + m.bar.ViewAs(m.fraction()) + "  " + faint.Render(Duration(time.Since(m.start))) + "\n")
-	switch {
-	case m.Stopped:
-		b.WriteString("  " + lipgloss.NewStyle().Foreground(t.Warning).Render("Stopping…") + "\n")
-	case m.stopAsk:
-		b.WriteString("  " + lipgloss.NewStyle().Foreground(t.Warning).Render("Press Ctrl+C again to stop the "+m.job+".") + "\n")
-	case m.Err == nil && m.Elapsed == 0:
-		b.WriteString("  " + faint.Render("ctrl+c stop") + "\n")
-	}
-	return tea.NewView(b.String())
 }
 
 // Duration is how long, the way a person says it: 4s, 2m 05s, 1h 02m.

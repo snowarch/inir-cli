@@ -12,21 +12,16 @@ import (
 	"github.com/snowarch/inir-cli/internal/ui"
 )
 
-// Authenticate gets sudo's ticket before the install starts, so setup's own
-// sudo calls never stop to ask while the progress view owns the terminal. The
-// password goes to `sudo -S` on a pipe, never in argv, and is not kept.
-func Authenticate(t ui.Theme, accessible bool) error {
+// Authenticate gets sudo's ticket before the install starts, one line at a
+// time, so setup's own sudo calls never stop to ask halfway. The password goes to `sudo -S` on a pipe, never in argv, and is not kept.
+func Authenticate(t ui.Theme) error {
 	if exec.Command("sudo", "-n", "true").Run() == nil {
 		return nil
-	}
-	name := "your user"
-	if u, err := user.Current(); err == nil {
-		name = u.Username
 	}
 	var pw string
 	err := huh.NewForm(huh.NewGroup(
 		huh.NewInput().
-			Title("Password for " + name).
+			Title("Password for " + userName()).
 			Description("For the package manager and system services. Asked once, for the whole install.").
 			EchoMode(huh.EchoModePassword).
 			Value(&pw).
@@ -39,12 +34,19 @@ func Authenticate(t ui.Theme, accessible bool) error {
 				}
 				return nil
 			}),
-	)).WithTheme(ui.FormTheme(t)).WithKeyMap(ui.FormKeys()).WithWidth(min(ui.Width()-4, 88)).WithAccessible(accessible).Run()
+	)).WithTheme(ui.FormTheme(t)).WithAccessible(true).Run()
 	pw = ""
 	if errors.Is(err, huh.ErrUserAborted) {
 		return ErrCancelled
 	}
 	return err
+}
+
+func userName() string {
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return "your user"
 }
 
 func sudoValidate(pw string) error {

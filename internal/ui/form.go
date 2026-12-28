@@ -25,7 +25,7 @@ func FormTheme(t Theme) huh.Theme {
 		f.Option = f.Option.Foreground(t.Text)
 		f.MultiSelectSelector = f.MultiSelectSelector.Foreground(t.Accent)
 		f.SelectedOption = f.SelectedOption.Foreground(t.Text)
-		f.SelectedPrefix = lipgloss.NewStyle().Foreground(t.Success).SetString("✓ ")
+		f.SelectedPrefix = lipgloss.NewStyle().Foreground(t.Success).SetString(G.Done + " ")
 		f.UnselectedOption = f.UnselectedOption.Foreground(t.Muted)
 		f.UnselectedPrefix = lipgloss.NewStyle().Foreground(t.Faint).SetString("· ")
 		f.FocusedButton = f.FocusedButton.Foreground(t.OnAccent).Background(t.Accent).Bold(true)
@@ -51,6 +51,27 @@ func FormTheme(t Theme) huh.Theme {
 		s.Help.FullKey = s.Help.FullKey.Foreground(t.Muted)
 		s.Help.FullDesc = s.Help.FullDesc.Foreground(t.Faint)
 		s.Help.FullSeparator = s.Help.FullSeparator.Foreground(t.Faint)
+		return s
+	})
+}
+
+// PageTheme is a form that is the whole screen: on the page's own left edge,
+// with no frame around it.
+func PageTheme(t Theme) huh.Theme {
+	return huh.ThemeFunc(func(isDark bool) *huh.Styles {
+		s := FormTheme(t).Theme(isDark)
+		f := &s.Focused
+		f.Base = lipgloss.NewStyle()
+		f.Card = f.Base
+		f.Title = f.Title.Foreground(t.Text)
+		f.Description = f.Description.MarginBottom(1)
+		f.SelectSelector = lipgloss.NewStyle().Foreground(t.Accent).SetString(G.Prompt + " ")
+		f.MultiSelectSelector = f.SelectSelector
+		f.UnselectedPrefix = lipgloss.NewStyle().Foreground(t.Faint).SetString(G.Off + " ")
+		f.SelectedPrefix = lipgloss.NewStyle().Foreground(t.Accent).SetString(G.On + " ")
+		f.FocusedButton = f.FocusedButton.Padding(0, 2).MarginRight(1)
+		f.BlurredButton = f.BlurredButton.Padding(0, 2).MarginRight(1)
+		s.Blurred = s.Focused
 		return s
 	})
 }

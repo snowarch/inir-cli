@@ -3,7 +3,6 @@ package installer
 import (
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -37,29 +36,8 @@ const (
 // ErrCancelled is the person saying "not now" (or Esc, or Ctrl+C) in the form.
 var ErrCancelled = errors.New("cancelled")
 
-// Welcome is the first thing on screen: what this is and what it found.
-func Welcome(w io.Writer, t ui.Theme, s System) {
-	ui.Header(w, t, "inir install", "set up iNiR on "+s.Name)
-	label := lipgloss.NewStyle().Foreground(t.Faint).Width(12)
-	value := lipgloss.NewStyle().Foreground(t.Text)
-	row := func(k, v string) { lipgloss.Fprintln(w, "    "+label.Render(k)+value.Render(v)) }
-	lipgloss.Fprintln(w)
-	what := "a fresh install"
-	if !s.FirstRun {
-		what = "over the iNiR already here (your settings stay)"
-	}
-	row("Install", what)
-	if len(s.Others) > 0 {
-		row("Found", strings.Join(s.Others, ", ")+" (another shell: it can stay)")
-	}
-	lipgloss.Fprintln(w, "\n    "+lipgloss.NewStyle().Foreground(t.Muted).Render(
-		"Pick what you want first. Nothing changes until you say Install."))
-	lipgloss.Fprintln(w)
-}
-
-// Ask runs the form: the picks, then a review that can go back to them.
-// Defaults match what `./setup install` does when it asks.
-func Ask(t ui.Theme, s System, pk Packages, backupDir string, accessible bool, args []string) (Choices, error) {
+// defaults match what `./setup install` does when it asks.
+func defaults(s System, pk Packages, args []string) Choices {
 	c := Choices{Backup: true}
 	for _, g := range pk.Optional() {
 		if !slices.Contains(args, "--no-"+g.Key) {
@@ -84,26 +62,28 @@ func Ask(t ui.Theme, s System, pk Packages, backupDir string, accessible bool, a
 			c.Compositor = "niri"
 		}
 	}
+	return c
+}
+
+// Ask is the questions one line at a time, for a screen reader.
+func Ask(t ui.Theme, s System, pk Packages, backupDir string, args []string) (Choices, error) {
+	c := defaults(s, pk, args)
 	run := func(groups ...*huh.Group) error {
-		err := huh.NewForm(groups...).
-			WithTheme(ui.FormTheme(t)).WithKeyMap(ui.FormKeys()).
-			WithWidth(min(ui.Width()-4, 88)).
-			WithAccessible(accessible).
-			Run()
+		err := huh.NewForm(groups...).WithTheme(ui.FormTheme(t)).WithAccessible(true).Run()
 		if errors.Is(err, huh.ErrUserAborted) {
 			return ErrCancelled
 		}
 		return err
 	}
 	for {
-		if err := run(picks(t, s, pk, backupDir, &c)...); err != nil {
+		if err := run(picks(t, s, pk, backupDir, &c, false)...); err != nil {
 			return c, err
 		}
 		next := "install"
 		err := run(huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("Ready").
-				Description(Review(s, pk, c)).
+				Title("What will happen").
+				Description(strings.Join(Review(s, pk, c), "\n")).
 				Options(
 					huh.NewOption("Install iNiR", "install"),
 					huh.NewOption("Change something", "back"),
@@ -121,8 +101,15 @@ func Ask(t ui.Theme, s System, pk Packages, backupDir string, accessible bool, a
 	}
 }
 
-// picks are the form's questions, ticked as c has them.
-func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*huh.Group {
+// picks are the form's questions, ticked as c has them. Brief leaves out what
+// explains them, for a terminal with rows for the answers only.
+func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices, brief bool) []*huh.Group {
+	why := func(text string) string {
+		if brief {
+			return ""
+		}
+		return text
+	}
 	opt := func(title, note, key string, on []string) huh.Option[string] {
 		if note != "" {
 			title += "  " + faint(t, note)
@@ -148,19 +135,17 @@ func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*h
 		huh.NewGroup(
 			huh.NewMultiSelect[string]().
 				Title("What to install").
-				Description("The shell itself always goes in. These are the extras around it.").
+				Description(why("The shell itself always goes in. These are the extras around it.")).
 				Options(groupOpts...).
 				Filterable(false).
-				Height(len(groupOpts) + 2). // Huh takes the title and description out of its own guess
 				Value(&c.Groups),
 		),
 		huh.NewGroup(
 			huh.NewMultiSelect[string]().
 				Title("Extras").
-				Description("Small things you can also add later with ./setup extras.").
+				Description(why("Small things you can also add later with ./setup extras.")).
 				Options(extraOpts...).
 				Filterable(false).
-				Height(len(extraOpts) + 2).
 				Value(&c.Extras),
 		),
 	}
@@ -197,16 +182,17 @@ func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*h
 		if c.Compositor == "" && s.Umbriel {
 			c.Compositor = "niri"
 		}
-		where := huh.NewSelect[string]().Title("Where iNiR runs").Description("Choose a session at the login screen. Niri remains available.").Value(&c.Compositor).Options(options...)
+		where := huh.NewSelect[string]().Title("Where iNiR runs").Description(why("Choose a session at the login screen. Niri remains available.")).Value(&c.Compositor).Options(options...)
 		groups = append(groups, huh.NewGroup(where))
 	}
 	if len(s.Others) > 0 {
 		groups = append(groups, huh.NewGroup(
 			huh.NewConfirm().
 				Title("Remove "+strings.Join(s.Others, ", ")+"?").
-				Description("iNiR runs on its own runtime and config, so the other shell can stay. Just don't start both in the same session.").
+				Description(why("iNiR runs on its own runtime and config, so the other shell can stay. Just don't start both in the same session.")).
 				Affirmative("Remove it").
 				Negative("Keep it").
+				WithButtonAlignment(lipgloss.Left).
 				Value(&c.RemoveOthers),
 		))
 	}
@@ -214,9 +200,10 @@ func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*h
 		groups = append(groups, huh.NewGroup(
 			huh.NewConfirm().
 				Title("Back up your current configs first?").
-				Description("niri, fish, foot and friends get iNiR's versions. Yours are copied to "+backupDir+" before that.").
+				Description(why("niri, fish, foot and friends get iNiR's versions. Yours are copied to "+backupDir+" before that.")).
 				Affirmative("Back up").
 				Negative("Skip").
+				WithButtonAlignment(lipgloss.Left).
 				Value(&c.Backup),
 		))
 	}
@@ -224,9 +211,8 @@ func picks(t ui.Theme, s System, pk Packages, backupDir string, c *Choices) []*h
 }
 
 // Review is what will happen, in the words of someone using the computer.
-func Review(s System, pk Packages, c Choices) string {
-	var b strings.Builder
-	line := func(format string, a ...any) { fmt.Fprintf(&b, "• "+format+"\n", a...) }
+func Review(s System, pk Packages, c Choices) (out []string) {
+	line := func(format string, a ...any) { out = append(out, fmt.Sprintf(format, a...)) }
 	if n, known := pk.Missing(c.Groups); known && n == 0 {
 		line("Every package is already installed")
 	} else if known && n == 1 {
@@ -284,10 +270,7 @@ func Review(s System, pk Packages, c Choices) string {
 			line("Makes fish your login shell")
 		}
 	}
-	if !s.Sudo {
-		line("Asks for your password once, right after this")
-	}
-	return strings.TrimRight(b.String(), "\n")
+	return out
 }
 
 func faint(t ui.Theme, s string) string {

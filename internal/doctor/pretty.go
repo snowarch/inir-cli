@@ -38,7 +38,7 @@ var dots = []string{"⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"}
 func newPrinter(w io.Writer, total int) *printer {
 	t := ui.Current()
 	paint := func(c color.Color, s string) string { return lipgloss.NewStyle().Foreground(c).Render(s) }
-	ok, warn, bad, info := paint(t.Success, "✓"), paint(t.Warning, "!"), paint(t.Error, "✗"), paint(t.Muted, "→")
+	ok, warn, bad, info := paint(t.Success, ui.G.Done), paint(t.Warning, "!"), paint(t.Error, ui.G.Failed), paint(t.Muted, "→")
 	f, isFile := w.(*os.File)
 	return &printer{
 		w: w, total: total, theme: t,

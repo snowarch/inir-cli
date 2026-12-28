@@ -499,6 +499,9 @@ func main() {
 			if len(args) >= 2 && args[1] == "update-check" {
 				os.Exit(updatecheck.Command(context.Background(), args[2:], os.Stdout, os.Stderr))
 			}
+			if len(args) >= 2 && args[1] == "update-news" {
+				os.Exit(updatecheck.NewsCommand(context.Background(), args[2:], os.Stdout, os.Stderr))
+			}
 			if len(args) >= 2 && args[1] == "repository-update" {
 				os.Exit(updatecheck.RepositoryCommand(context.Background(), args[2:], os.Stdout, os.Stderr))
 			}

@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// FetchedEnv tells setup's check that origin was fetched by who started it.
+const FetchedEnv = "INIR_FETCHED"
+
 // TrackingBranch matches setup's rule. Unlike the dashboard's check, the
 // installer must not silently substitute another remote branch for a missing
 // branch of a named checkout.
@@ -27,8 +30,11 @@ func TrackingBranch(ctx context.Context, repo string) string {
 // RepositoryState has the established setup exit-code contract: behind=0,
 // current=1, unavailable=2, ahead=3, diverged=4.
 func RepositoryState(ctx context.Context, repo, branch string) int {
-	if _, err := git(ctx, repo, "fetch", "origin", "--quiet"); err != nil {
-		return 2
+	// The update screen fetched to show what is new, and says so.
+	if os.Getenv(FetchedEnv) != "1" {
+		if _, err := git(ctx, repo, "fetch", "origin", "--quiet"); err != nil {
+			return 2
+		}
 	}
 	counts, err := git(ctx, repo, "rev-list", "--left-right", "--count", "HEAD...refs/remotes/origin/"+branch)
 	var ahead, behind int

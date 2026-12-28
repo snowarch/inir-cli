@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/snowarch/inir-cli/internal/events"
 )
 
 // Stage is one part of setup's install pipeline, as setup announces it on the
@@ -50,12 +52,12 @@ func InstallStages() []*Stage {
 // times from a real update of two commits (the restart waits on the shell).
 func UpdateStages() []*Stage {
 	return []*Stage{
-		{Key: "1", Title: "Pulling changes", Expected: 2 * time.Second},
-		{Key: "2", Title: "Syncing files", Expected: 3 * time.Second},
+		{Key: "1", Title: "Downloading", Expected: 2 * time.Second},
+		{Key: "2", Title: "Putting files in place", Expected: 3 * time.Second},
 		{Key: "3", Title: "Checking your setup", Expected: time.Second},
-		{Key: "4", Title: "Finalizing", Expected: time.Second},
-		{Key: "5", Title: "Checking dependencies", Expected: 2 * time.Second},
-		{Key: "6", Title: "YT Music runtime", Expected: 2 * time.Second},
+		{Key: "4", Title: "Finishing", Expected: time.Second},
+		{Key: "5", Title: "Dependencies", Expected: 2 * time.Second},
+		{Key: "6", Title: "YT Music", Expected: 2 * time.Second},
 		{Key: "7", Title: "Restarting the shell", Expected: 6 * time.Second},
 	}
 }
@@ -116,7 +118,7 @@ func Start(setupDir, sub string, args, env []string, detach bool, send func(any)
 	cmd.Dir = setupDir
 	cmd.Stdout, cmd.Stderr = outW, outW
 	cmd.ExtraFiles = []*os.File{evW} // descriptor 3
-	cmd.Env = append(os.Environ(), append([]string{"INIR_CLI_DELEGATED=1", "INIR_EVENTS_FD=3"}, env...)...)
+	cmd.Env = append(os.Environ(), append([]string{"INIR_CLI_DELEGATED=1", "INIR_EVENTS_FD=3", events.MeterEnv + "=1", "INIR_STATUS_OWNER=cli"}, env...)...)
 	// Its own process group, so stopping the install stops everything it started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: !detach, Setsid: detach}
 	if err := cmd.Start(); err != nil {
@@ -142,12 +144,16 @@ func Start(setupDir, sub string, args, env []string, detach bool, send func(any)
 	var logMu sync.Mutex
 	go func() {
 		defer wg.Done()
+		shell := newShellProgress(sub)
 		sc := bufio.NewScanner(evR)
 		for sc.Scan() {
 			kind, text, _ := strings.Cut(sc.Text(), "\t")
-			logMu.Lock()
-			io.WriteString(logf, "[inir] "+kind+": "+text+"\n")
-			logMu.Unlock()
+			if kind != "bytes" {
+				logMu.Lock()
+				io.WriteString(logf, "[inir] "+kind+": "+text+"\n")
+				logMu.Unlock()
+			}
+			shell.take(EventMsg{kind, text})
 			send(EventMsg{kind, text})
 		}
 	}()
@@ -191,6 +197,47 @@ func Start(setupDir, sub string, args, env []string, detach bool, send func(any)
 		send(DoneMsg{r.waitErr})
 	}()
 	return r, nil
+}
+
+// shellProgress keeps the running shell told how far the update is, in the
+// file every family's update surface reads: "progress:43:100:Downloading qs-rs".
+type shellProgress struct {
+	*Progress
+	said string
+	at   time.Time
+}
+
+func newShellProgress(sub string) *shellProgress {
+	if sub != "update" {
+		return &shellProgress{}
+	}
+	return &shellProgress{Progress: NewProgress(UpdateStages())}
+}
+
+func (s *shellProgress) take(e EventMsg) {
+	if s.Progress == nil {
+		return
+	}
+	s.Take(e)
+	if e.Kind == "bytes" && time.Since(s.at) < 500*time.Millisecond {
+		return
+	}
+	percent := int(s.Fraction() * 100)
+	stage, detail, _ := s.Doing()
+	if s.cur == len(s.stages)-1 { // the shell that reads this next is the restarted one
+		percent = 100
+	}
+	if e.Kind == "bytes" && detail != "" {
+		stage += " " + detail
+	}
+	// setup gave up and said why: that stays, whatever it prints after.
+	if now, _ := os.ReadFile(updateStatusPath()); strings.HasPrefix(string(now), "failed:") {
+		return
+	}
+	if said := fmt.Sprintf("progress:%d:100:%s", percent, stage); said != s.said {
+		s.said, s.at = said, time.Now()
+		_ = writeUpdateStatus(said)
+	}
 }
 
 func (r *Run) Wait() error {

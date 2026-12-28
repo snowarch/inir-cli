@@ -19,6 +19,7 @@ type Theme struct {
 	Text     color.Color
 	Muted    color.Color // secondary text
 	Faint    color.Color // numbers, tree lines, hints
+	Track    color.Color // what is still to fill: the rest of a bar
 }
 
 // Current is the shell's palette for this wallpaper, or Charm's own colors on
@@ -35,6 +36,7 @@ func Current() Theme {
 			Text:     p.Text,
 			Muted:    p.TextVariant,
 			Faint:    p.Outline,
+			Track:    p.OutlineVariant,
 		}
 	}
 	c := lipgloss.LightDark(true)
@@ -51,6 +53,7 @@ func Current() Theme {
 		Text:     c(charmtone.Charcoal, charmtone.Ash),
 		Muted:    c(charmtone.Oyster, charmtone.Squid),
 		Faint:    c(charmtone.Squid, charmtone.Oyster),
+		Track:    c(charmtone.Smoke, charmtone.Charcoal),
 	}
 }
 
