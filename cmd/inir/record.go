@@ -661,6 +661,10 @@ func runRecord(args []string) int {
 			save = filepath.Join(r.e.Get("HOME"), "Videos")
 		}
 	}
+	// Typed as ~/Videos in Settings; no shell expands it here.
+	if save == "~" || strings.HasPrefix(save, "~/") {
+		save = filepath.Join(r.e.Get("HOME"), save[1:])
+	}
 	if err = os.MkdirAll(save, 0700); err != nil {
 		return fail(err)
 	}
