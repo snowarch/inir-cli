@@ -222,16 +222,24 @@ Thanks to [@someone](https://github.com/someone).
 `
 
 func TestWhatsNew(t *testing.T) {
-	got := WhatsNew(changelog, "2.33.0", "2.34.0", []string{"feat: x"})
-	if !strings.HasPrefix(got, "## [Unreleased]") || !strings.Contains(got, "Live window previews") || strings.Contains(got, "Old things") {
-		t.Errorf("new sections:\n%s", got)
+	got := WhatsNew(changelog, "2.33.0", []string{"feat: x"})
+	if !strings.HasPrefix(got, "## [2.34.0]") || !strings.HasSuffix(got, "Something on the branch") || strings.Contains(got, "Old things") {
+		t.Errorf("new sections, newest last:\n%s", got)
 	}
-	// The version did not move: the pulled commits are the news.
-	got = WhatsNew(changelog, "2.34.0", "2.34.0", []string{"feat(bar): a", "fix(dock): b"})
-	if got != "## What changed\n\n- A\n- B\n" {
-		t.Errorf("commits:\n%q", got)
+	// A long jump: the two newest and how many came before.
+	got = WhatsNew(changelog, "2.20.0", nil)
+	if !strings.HasPrefix(got, "*1 more before these") || strings.Contains(got, "Old things") {
+		t.Errorf("a long jump:\n%s", got)
 	}
-	if WhatsNew(changelog, "2.34.0", "2.34.0", nil) != "" {
+	// 2.34.1 has no entry of its own: the pulled commits are the news, not the whole file.
+	released := strings.Replace(changelog, "## [Unreleased]\n\n- Something on the branch\n\n", "", 1)
+	for _, before := range []string{"2.34.0", "2.34.1"} {
+		got = WhatsNew(released, before, []string{"chore(version): 2.34.2", "feat(bar): a", "fix(dock): b"})
+		if got != "## What changed\n\n- B\n- A\n" {
+			t.Errorf("commits from %s:\n%q", before, got)
+		}
+	}
+	if WhatsNew(released, "2.34.0", nil) != "" {
 		t.Error("nothing pulled should say nothing")
 	}
 	if v := previousRelease(changelog); v != "2.33.0" {

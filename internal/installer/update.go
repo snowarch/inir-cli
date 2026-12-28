@@ -20,6 +20,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/snowarch/inir-cli/internal/buildinfo"
 	"github.com/snowarch/inir-cli/internal/doctor"
 	"github.com/snowarch/inir-cli/internal/ui"
 )
@@ -214,7 +215,7 @@ func apply(t ui.Theme, was install, args []string, simulate bool, again string) 
 		case simulate: // shows what the newest release would say
 			notes = NewSections(string(changelog), previousRelease(string(changelog)))
 		case head != was.commit && forward:
-			notes = WhatsNew(string(changelog), was.version, after,
+			notes = WhatsNew(string(changelog), was.version,
 				lines(git(was.repo, "log", "--no-merges", "--format=%s", was.commit+".."+head)))
 		}
 		if notes != "" {
@@ -274,6 +275,7 @@ func lines(s string) []string {
 }
 
 var (
+	upkeep        = regexp.MustCompile(`^(build|chore|ci|docs|refactor|style|test)(\([^)]*\))?!?: `)
 	releaseHeader = regexp.MustCompile(`^## \[([^\]]+)\]`)
 	link          = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
 	releaseLine   = regexp.MustCompile(`^## \[([^\]]+)\](?: - (\S+))?`)
@@ -305,43 +307,48 @@ func forTerminal(md string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
-// NewSections is the part of a Keep a Changelog file above `## [from]`: every
-// release (and Unreleased) the person did not have yet. Empty when from is the top.
+// NewSections is the two newest releases (Unreleased counts) above version from
+// in a Keep a Changelog file, the newest last: it ends up beside the prompt.
+// Maintenance versions have no entry, so versions are compared, never looked up.
 func NewSections(changelog, from string) string {
 	var out []string
-	started := false
-	for _, l := range strings.Split(changelog, "\n") {
-		if m := releaseHeader.FindStringSubmatch(l); m != nil {
-			if m[1] == from {
-				break
-			}
-			started = true
+	older := 0
+	for _, s := range strings.Split("\n"+changelog, "\n## [")[1:] {
+		version, _, _ := strings.Cut(s, "]")
+		if version != "Unreleased" && !buildinfo.Newer(version, from) {
+			continue
 		}
-		if started {
-			out = append(out, l)
+		if len(out) == 2 {
+			older++
+			continue
 		}
+		out = append(out, "## ["+strings.TrimSpace(s))
 	}
-	return strings.TrimSpace(strings.Join(out, "\n"))
+	if older > 0 {
+		out = append(out, fmt.Sprintf("*%d more before these: inir.space/changelog*", older))
+	}
+	slices.Reverse(out)
+	return strings.Join(out, "\n\n")
 }
 
 // WhatsNew is what an update brought: the changelog's new releases, or, when
-// the version did not move (a branch between releases), the commits it pulled.
-func WhatsNew(changelog, before, after string, subjects []string) string {
-	if before != after {
-		if notes := NewSections(changelog, before); notes != "" {
-			return notes
-		}
+// there is none (a branch or a maintenance version), the commits it pulled.
+// Subjects come newest first and, like the releases, are told newest last.
+func WhatsNew(changelog, before string, subjects []string) string {
+	if notes := NewSections(changelog, before); notes != "" {
+		return notes
 	}
+	subjects = slices.DeleteFunc(slices.Clone(subjects), upkeep.MatchString)
 	if len(subjects) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("## What changed\n\n")
-	for i, s := range subjects {
-		if i == 15 {
-			fmt.Fprintf(&b, "\n*… and %d more: `git log` in the checkout has them all.*\n", len(subjects)-15)
-			break
-		}
+	if more := len(subjects) - 15; more > 0 {
+		fmt.Fprintf(&b, "*%d more before these: `git log` in the checkout has them all.*\n\n", more)
+		subjects = subjects[:15]
+	}
+	for _, s := range slices.Backward(subjects) {
 		// "fix(dock): b" reads as "B": the type is for the log, not for people.
 		if t := commitType.ReplaceAllString(s, ""); t != "" {
 			s = strings.ToUpper(t[:1]) + t[1:]
