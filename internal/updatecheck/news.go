@@ -24,6 +24,7 @@ type News struct {
 	Channel  string     `json:"channel"`
 	Behind   int        `json:"behind"` // commits
 	Releases []Released `json:"releases"`
+	Recent   []Released `json:"recent,omitempty"` // with no commits waiting, what the version that runs brought last
 }
 
 // Released is a new version of the base or of something from the hub, newest first.
@@ -240,6 +241,11 @@ func NewsCommand(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	if n.Releases == nil {
 		n.Releases = []Released{}
+	}
+	if n.Behind == 0 {
+		if log, _ := git(ctx, args[0], "log", "--no-merges", "--format=%s", "-40"); log != "" {
+			n.Recent = []Released{{Name: "iNiR", Version: args[1], Notes: Commits(strings.Split(log, "\n"))}}
+		}
 	}
 	if err := json.NewEncoder(stdout).Encode(n); err != nil {
 		fmt.Fprintln(stderr, "update news:", err)

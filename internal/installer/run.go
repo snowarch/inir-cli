@@ -228,7 +228,7 @@ func (s *shellProgress) take(e EventMsg) {
 		percent = 100
 	}
 	if e.Kind == "bytes" && detail != "" {
-		stage += " " + detail
+		stage += "\t" + detail // the surface says the stage in the person's language
 	}
 	// setup gave up and said why: that stays, whatever it prints after.
 	if now, _ := os.ReadFile(updateStatusPath()); strings.HasPrefix(string(now), "failed:") {
