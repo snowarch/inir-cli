@@ -72,6 +72,7 @@ func TestNiriPreviewPreservesClipboardAndHistory(t *testing.T) {
 if [ "$1" = -l ]; then cat "$PREVIEW_TEST/mime"; printf '\n'; else cat "$PREVIEW_TEST/clipboard"; fi
 `)
 	stub("wl-copy", `printf '%s' "$2" > "$PREVIEW_TEST/mime"; cat > "$PREVIEW_TEST/clipboard"`)
+	stub("grim", `exit 1`)
 	stub("niri", `
 if [ "$2" = -j ]; then printf '[{"id":42},{"id":43}]'; exit 0; fi
 test "$5" = 42 || exit 1
@@ -118,5 +119,18 @@ esac
 	}
 	if _, err := os.Stat(filepath.Join(d, fmt.Sprintf("inir-window-preview-capture-%d", os.Getuid()))); !os.IsNotExist(err) {
 		t.Fatal("capture marker not cleared")
+	}
+	// A niri that hands out window pictures: nothing goes through its screenshot action or the clipboard.
+	stub("grim", `test "$3" = -T && cp "$PREVIEW_TEST/image" "$5"`)
+	stub("niri", `test "$2" = -j && printf '[{"id":42},{"id":43}]'`)
+	stub("wl-paste", `touch "$PREVIEW_TEST/pasted"`)
+	if code, err := captureNiriPreviews(context.Background(), previews, []string{"42", "43"}); code != 0 || err != nil {
+		t.Fatalf("direct capture: %d %v", code, err)
+	}
+	if got, _ := os.ReadFile(old); !bytes.Equal(got, imageBytes.Bytes()) {
+		t.Fatal("window 43 not captured directly")
+	}
+	if _, err := os.Stat(filepath.Join(d, "pasted")); !os.IsNotExist(err) {
+		t.Fatal("direct capture read the clipboard")
 	}
 }

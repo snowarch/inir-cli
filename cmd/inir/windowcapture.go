@@ -225,12 +225,10 @@ func previewWindowIDs(all []uint64, args []string) []uint64 {
 	return selected
 }
 
+// captureNiriPreviews asks for the windows' own pictures first: since 26.12 niri hands them out by window id, on any
+// workspace. An older niri only has its screenshot action, which goes through the clipboard: what is there is kept and
+// put back.
 func captureNiriPreviews(ctx context.Context, dir string, args []string) (int, error) {
-	for _, binary := range []string{"niri", "cliphist", "wl-paste", "wl-copy"} {
-		if _, err := exec.LookPath(binary); err != nil {
-			return 127, err
-		}
-	}
 	data, err := previewOutput(ctx, "niri", "msg", "-j", "windows")
 	if err != nil {
 		return 1, err
@@ -246,8 +244,16 @@ func captureNiriPreviews(ctx context.Context, dir string, args []string) (int, e
 		all = append(all, window.ID)
 	}
 	ids := previewWindowIDs(all, args)
+	if len(ids) > 0 {
+		ids = captureToplevels(ctx, dir, ids)
+	}
 	if len(ids) == 0 {
 		return 0, nil
+	}
+	for _, binary := range []string{"cliphist", "wl-paste", "wl-copy"} {
+		if _, err := exec.LookPath(binary); err != nil {
+			return 127, err
+		}
 	}
 	runtime := os.Getenv("XDG_RUNTIME_DIR")
 	if runtime == "" {
@@ -363,19 +369,41 @@ func captureForeignPreviews(ctx context.Context, dir string, args []string) (int
 		go func() {
 			defer workers.Done()
 			defer func() { <-limit }()
-			tmp, err := previewTemp(dir, num)
-			if err != nil {
-				return
-			}
-			defer os.Remove(tmp)
-			if _, err := previewOutput(ctx, "grim", "-l", "1", "-T", id, tmp); err == nil && previewPNG(tmp) &&
-				os.Rename(tmp, filepath.Join(dir, "window-"+num+".png")) == nil {
-				fmt.Println("captured", num)
-			}
+			captureToplevel(ctx, dir, num, id)
 		}()
 	}
 	workers.Wait()
 	return 0, nil
+}
+
+func captureToplevel(ctx context.Context, dir, num, id string) bool {
+	tmp, err := previewTemp(dir, num)
+	if err != nil {
+		return false
+	}
+	defer os.Remove(tmp)
+	if _, err := previewOutput(ctx, "grim", "-l", "1", "-T", id, tmp); err != nil || !previewPNG(tmp) ||
+		os.Rename(tmp, filepath.Join(dir, "window-"+num+".png")) != nil {
+		return false
+	}
+	fmt.Println("captured", num)
+	return true
+}
+
+// captureToplevels gives back the windows it could not take. The first one says whether this niri and this grim can.
+func captureToplevels(ctx context.Context, dir string, ids []uint64) []uint64 {
+	var left []uint64
+	for i, id := range ids {
+		num := strconv.FormatUint(id, 10)
+		if captureToplevel(ctx, dir, num, num) {
+			continue
+		}
+		left = append(left, id)
+		if i == 0 {
+			return ids
+		}
+	}
+	return left
 }
 
 func runWindowCapture(args []string) int {
